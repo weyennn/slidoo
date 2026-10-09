@@ -39,7 +39,7 @@ export class JobRunner {
   }
 
   /** Queue a job; returns its id straight away. */
-  submit({ buffer, filename, themeId, pages, title }) {
+  submit({ buffer, filename, themeId, pages, title, owner = null }) {
     const job = {
       id: randomBytes(16).toString('hex'),
       status: 'queued',
@@ -55,14 +55,14 @@ export class JobRunner {
     this.jobs.set(job.id, job);
     this.pending += 1;
     this.queue = this.queue
-      .then(() => this.#run(job, { buffer, filename, themeId, pages, title }))
+      .then(() => this.#run(job, { buffer, filename, themeId, pages, title, owner }))
       .finally(() => {
         this.pending -= 1;
       });
     return job.id;
   }
 
-  async #run(job, { buffer, filename, themeId, pages, title }) {
+  async #run(job, { buffer, filename, themeId, pages, title, owner }) {
     const { config } = this;
     job.status = 'running';
     try {
@@ -91,7 +91,7 @@ export class JobRunner {
       job.pages = outline.slides.length + 2;
 
       job.stage = 'writing';
-      job.deckId = await writeDeck(config.root, outline, { themeId, source: filename });
+      job.deckId = await writeDeck(config.root, outline, { themeId, source: filename, owner });
 
       job.stage = 'building';
       if (config.mode === 'dev') {

@@ -374,7 +374,7 @@ export default [${order.join(', ')}] satisfies Page[];
 }
 
 /** Write the deck into `slides/<id>/index.tsx` and return its id. */
-export async function writeDeck(root, outline, { themeId, source }) {
+export async function writeDeck(root, outline, { themeId, source, owner = null }) {
   const prelude = await loadThemePrelude(root, themeId);
   const slidesRoot = path.join(root, 'slides');
   let slideId = newSlideId(outline.title);
@@ -388,13 +388,77 @@ export async function writeDeck(root, outline, { themeId, source }) {
       slideId = newSlideId(outline.title);
     }
   }
-  const code = renderDeck(outline, { slideId, themeId, prelude, createdAt: new Date().toISOString(), source });
+  const createdAt = new Date().toISOString();
+  const code = renderDeck(outline, { slideId, themeId, prelude, createdAt, source });
   await fs.writeFile(path.join(slidesRoot, slideId, 'index.tsx'), code, 'utf8');
+  // Ownership sits beside the deck, not inside it. `open-slide build` ignores
+  // extra files in a deck folder, so this cannot break the site build.
+  await writeDeckMeta(root, slideId, { owner, createdAt });
   return slideId;
+}
+
+/** Where a deck's owner is recorded. Kept out of the deck source itself. */
+function metaPath(root, slideId) {
+  return path.join(root, 'slides', slideId, 'meta.json');
+}
+
+async function writeDeckMeta(root, slideId, { owner, createdAt }) {
+  const meta = { owner: owner || null, createdAt: createdAt || new Date().toISOString() };
+  await fs.writeFile(metaPath(root, slideId), `${JSON.stringify(meta, null, 2)}\n`, 'utf8');
+  return meta;
+}
+
+/**
+ * Owner of a deck, or null when it has none. A deck without `meta.json` (or
+ * with a null owner) predates ownership and is treated as shared: every signed
+ * in user may see it, so existing decks never disappear.
+ */
+export async function deckOwner(root, slideId) {
+  try {
+    const raw = await fs.readFile(metaPath(root, slideId), 'utf8');
+    const meta = JSON.parse(raw);
+    const owner = typeof meta?.owner === 'string' ? meta.owner.trim().toLowerCase() : '';
+    return owner || null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when `email` may see this deck: shared decks, or decks they own. */
+export async function deckVisibleTo(root, slideId, email) {
+  const owner = await deckOwner(root, slideId);
+  if (!owner) return true;
+  return Boolean(email) && owner === String(email).trim().toLowerCase();
+}
+
+/**
+ * Folders under `slides/` that look like decks, newest first. A deck is a
+ * folder (never a loose file) whose id matches the id rules; anything else in
+ * there is ignored so unexpected files can never be listed or removed.
+ */
+export async function listDecks(root, { email } = {}) {
+  let entries;
+  try {
+    entries = await fs.readdir(path.join(root, 'slides'), { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const decks = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !isDeckId(entry.name)) continue;
+    if (email !== undefined && !(await deckVisibleTo(root, entry.name, email))) continue;
+    decks.push(entry.name);
+  }
+  return decks.sort();
+}
+
+/** True when `slideId` is safe to use as a folder name under `slides/`. */
+export function isDeckId(slideId) {
+  return typeof slideId === 'string' && /^[a-z0-9-]+$/.test(slideId);
 }
 
 /** Remove a deck that could not be published. */
 export async function removeDeck(root, slideId) {
-  if (!/^[a-z0-9-]+$/.test(slideId)) return;
+  if (!isDeckId(slideId)) return;
   await fs.rm(path.join(root, 'slides', slideId), { recursive: true, force: true });
 }
