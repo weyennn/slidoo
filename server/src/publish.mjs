@@ -133,7 +133,7 @@ const MANAGE_PANEL = (base) => `
         if (!id) continue;
         const card = cardFor(link);
         if (!card) continue;
-        let row = footerFor(card);
+        let row = footerFor(card) || card.querySelector('.slidoo-deck-row');
         if (!row) {
           // Card ships no footer: give it one so the button has a home.
           row = document.createElement('div');
@@ -145,13 +145,14 @@ const MANAGE_PANEL = (base) => `
       }
     }
 
-    const onHome = () => location.pathname.replace(/\/?$/, '/') === base;
+    const onHome = () => location.pathname.replace(/\\/?$/, '/') === base;
     function tick() {
       if (onHome()) sweep();
       else hideSignin();
     }
     tick();
-    new MutationObserver(() => tick()).observe(document.documentElement, { childList: true, subtree: true });
+    let tickQueued = false;
+    new MutationObserver(() => { if (tickQueued) return; tickQueued = true; requestAnimationFrame(() => { tickQueued = false; tick(); }); }).observe(document.documentElement, { childList: true, subtree: true });
     for (const method of ['pushState', 'replaceState']) {
       const original = history[method];
       history[method] = function (...args) { const result = original.apply(this, args); setTimeout(tick, 0); return result; };
@@ -180,6 +181,101 @@ const MANAGE_PANEL = (base) => `
 </script>
 `;
 
+// Daftar deck milik pengguna. Grid bawaan open-slide tidak dapat kita filter
+// (satu build memuat semua folder di slides/), jadi setelah masuk daftar ini
+// yang dipakai: sumbernya /api/decks, yang sudah disaring per pemilik.
+const MY_DECKS = (base) => `
+<div id="slidoo-my-decks" hidden>
+  <header><h2>Deck saya</h2><p id="slidoo-my-decks-count"></p></header>
+  <ul id="slidoo-my-decks-list"></ul>
+  <p id="slidoo-my-decks-empty" hidden>Belum ada deck. Unggah dokumen untuk membuat deck pertama Anda.</p>
+</div>
+<style>
+  #slidoo-my-decks { position: fixed; inset: 0; z-index: 45; overflow: auto; background: #f7f9fb; padding: 40px 28px 120px; font: 400 15px/1.5 Arial, Helvetica, sans-serif; color: #0e2841; }
+  #slidoo-my-decks header { max-width: 780px; margin: 0 auto 22px; }
+  #slidoo-my-decks h2 { margin: 0 0 4px; font-size: 22px; }
+  #slidoo-my-decks-count { margin: 0; color: #5a6b7c; font-size: 14px; }
+  #slidoo-my-decks-list { max-width: 780px; margin: 0 auto; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+  #slidoo-my-decks-list li { display: flex; align-items: center; gap: 14px; padding: 16px 18px; background: #fff; border: 1px solid #dce5ec; border-radius: 14px; }
+  #slidoo-my-decks-list a.deck { flex: 1; min-width: 0; color: inherit; text-decoration: none; font-weight: 700; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #slidoo-my-decks-list a.deck:hover { color: #01416b; text-decoration: underline; }
+  #slidoo-my-decks-empty { max-width: 780px; margin: 0 auto; color: #5a6b7c; }
+  #slidoo-my-decks .del { flex: none; padding: 6px 12px; border-radius: 999px; cursor: pointer; border: 1px solid #c8d7e2; background: #fff; color: #01416b; font: 700 12px/1 Arial, sans-serif; }
+  #slidoo-my-decks .del:hover { background: #fdecec; border-color: #b3261e; color: #b3261e; }
+  #slidoo-my-decks .del[disabled] { opacity: .5; cursor: progress; }
+</style>
+<script>
+  (() => {
+    const base = ${JSON.stringify(base)};
+    const panel = document.getElementById('slidoo-my-decks');
+    const list = document.getElementById('slidoo-my-decks-list');
+    const empty = document.getElementById('slidoo-my-decks-empty');
+    const count = document.getElementById('slidoo-my-decks-count');
+    const rootPath = base.slice(0, -1);
+    let loaded = false;
+
+    function label(id) {
+      return id.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
+    }
+
+    function render(decks) {
+      list.replaceChildren();
+      empty.hidden = decks.length > 0;
+      count.textContent = decks.length === 0 ? '' : (decks.length + ' deck');
+      for (const id of decks) {
+        const item = document.createElement('li');
+        const link = document.createElement('a');
+        link.className = 'deck';
+        link.href = base + 's/' + encodeURIComponent(id);
+        link.textContent = label(id);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'del';
+        del.textContent = 'Hapus';
+        del.addEventListener('click', async (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!confirm('Hapus deck "' + id + '"? Tindakan ini tidak bisa dibatalkan.')) return;
+          del.disabled = true;
+          try {
+            const response = await fetch(base + 'api/decks/' + encodeURIComponent(id), { method: 'DELETE', credentials: 'same-origin' });
+            if (!response.ok) { del.disabled = false; return; }
+            item.remove();
+            count.textContent = list.children.length === 0 ? '' : (list.children.length + ' deck');
+            if (list.children.length === 0) empty.hidden = false;
+          } catch (_) { del.disabled = false; }
+        });
+        item.append(link, del);
+        list.append(item);
+      }
+    }
+
+    async function load() {
+      if (loaded) return;
+      try {
+        const response = await fetch(base + 'api/decks', { credentials: 'same-origin' });
+        if (!response.ok) return;
+        const body = await response.json();
+        loaded = true;
+        render(Array.isArray(body.decks) ? body.decks : []);
+      } catch (_) { }
+    }
+
+    const onHome = () => location.pathname === base || location.pathname === rootPath;
+    function sync() {
+      const home = onHome();
+      panel.hidden = !home;
+      if (home) load();
+    }
+    for (const method of ['pushState', 'replaceState']) {
+      const original = history[method];
+      history[method] = function (...args) { const result = original.apply(this, args); sync(); return result; };
+    }
+    addEventListener('popstate', sync);
+    sync();
+  })();
+</script>
+`;
 const UPLOAD_LINK = (base) => `
 <a id="slidoo-upload-link" href="${base}upload" hidden>+ Unggah dokumen</a>
 <style>
@@ -278,7 +374,7 @@ export class Publisher {
     const file = path.join(outDir, 'index.html');
     let html = await fs.readFile(file, 'utf8');
     html = html.replace('<title>open-slide</title>', '<title>Slidoo</title>');
-    html = html.replace('</body>', `${UPLOAD_LINK(this.config.base)}${MANAGE_PANEL(this.config.base)}</body>`);
+    html = html.replace('</body>', `${MY_DECKS(this.config.base)}${UPLOAD_LINK(this.config.base)}${MANAGE_PANEL(this.config.base)}</body>`);
     await fs.writeFile(file, html, 'utf8');
   }
 
