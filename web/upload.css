@@ -378,3 +378,16 @@ main {
   * { transition: none !important; }
   .steps li.active::before { animation: none; border-top-color: var(--navy); border-style: dotted; }
 }
+
+/* Google sign-in in the topbar. The upload flow is behind it when the server
+   has auth configured, so it stays a quiet, secondary element. */
+.auth { display: inline-flex; align-items: center; gap: 12px; margin-left: auto; }
+.auth-user { font-size: 13px; opacity: .75; max-width: 22ch; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.auth-login, .auth-logout {
+  font: 700 13px/1 'Gama Sans', Arial, sans-serif; padding: 9px 16px; border-radius: 999px;
+  border: 1px solid rgba(1, 65, 107, .25); background: #fff; color: #01416b;
+  text-decoration: none; cursor: pointer;
+}
+.auth-login:hover, .auth-logout:hover { background: #f2f6fa; border-color: #01416b; }
+#loginNeeded { border-color: #fdd402; }

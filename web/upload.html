@@ -17,7 +17,16 @@
     <span class="brand-name">Slidoo</span>
   </div>
   <a class="back" id="homeLink" href="./"><span aria-hidden="true">←</span> Semua deck</a>
+  <span class="auth" id="authBar" hidden>
+    <span class="auth-user" id="authUser"></span>
+    <a class="auth-login" id="authLogin" href="api/auth/login" hidden>Masuk dengan Google</a>
+    <button class="auth-logout" id="authLogout" type="button" hidden>Keluar</button>
+  </span>
 </header>
+
+<p class="banner" id="loginNeeded" role="alert" hidden>
+  Masuk dengan akun Google UGM dulu untuk mengunggah dokumen.
+</p>
 
 <main>
   <section class="work" aria-labelledby="heading">

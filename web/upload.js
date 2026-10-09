@@ -3,6 +3,14 @@
 
 const $ = (id) => document.getElementById(id);
 
+// Pesan dari callback OAuth, dibuang dari URL supaya tidak tampil lagi saat reload.
+const SEMULA = new URLSearchParams(location.search).get('masuk_gagal');
+if (SEMULA) {
+  const bersih = new URLSearchParams(location.search);
+  bersih.delete('masuk_gagal');
+  history.replaceState(null, '', location.pathname + (bersih.toString() ? `?${bersih}` : ''));
+}
+
 const form = $('form');
 const dropzone = $('dropzone');
 const fileInput = $('fileInput');
@@ -36,6 +44,10 @@ let settings = {
 let online = false;
 let selectedFile = null;
 let busy = false;
+// Auth state from /api/auth/me: when the server has Google login on and nobody
+// is signed in, uploading is blocked before any file is chosen.
+let authEnabled = false;
+let signedIn = false;
 
 function formatSize(bytes) {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} MB`;
@@ -74,9 +86,10 @@ function showFileError(message) {
 }
 
 function updateCta() {
-  const ready = online && Boolean(selectedFile);
+  const ready = online && Boolean(selectedFile) && (!authEnabled || signedIn);
   cta.setAttribute('aria-disabled', String(!ready));
   if (!online) ctaHint.textContent = 'Server belum terhubung.';
+  else if (authEnabled && !signedIn) ctaHint.textContent = 'Masuk dengan akun Google UGM dulu.';
   else if (!selectedFile) ctaHint.textContent = 'Pilih dokumen dulu untuk mulai.';
   else ctaHint.textContent = settings.ai ? 'Biasanya selesai dalam satu menit.' : 'Biasanya selesai dalam beberapa detik.';
 }
@@ -348,3 +361,44 @@ async function start() {
 }
 
 start();
+
+
+// ── Masuk dengan Google ────────────────────────────────────────────────────
+// Server hanya mengaktifkan ini bila kredensialnya lengkap; kalau tidak, tombol
+// disembunyikan dan halaman berperilaku seperti sebelumnya.
+async function muatAuth() {
+  const bar = $('authBar');
+  const tombolMasuk = $('authLogin');
+  const tombolKeluar = $('authLogout');
+  const label = $('authUser');
+  const perluLogin = $('loginNeeded');
+
+  let status = null;
+  try {
+    const response = await fetch('api/auth/me', { cache: 'no-store' });
+    if (response.ok) status = await response.json();
+  } catch {
+    status = null;
+  }
+  if (!status || !status.authEnabled) return;
+
+  authEnabled = true;
+  signedIn = Boolean(status.authenticated);
+  bar.hidden = false;
+  tombolMasuk.hidden = signedIn;
+  tombolKeluar.hidden = !signedIn;
+  label.textContent = signedIn ? (status.user?.email ?? '') : '';
+  perluLogin.hidden = signedIn;
+  if (SEMULA && !signedIn) {
+    perluLogin.textContent = SEMULA;
+    perluLogin.hidden = false;
+  }
+  tombolMasuk.href = 'api/auth/login?next=' + encodeURIComponent(location.pathname);
+  tombolKeluar.addEventListener('click', async () => {
+    try { await fetch('api/auth/logout', { method: 'POST' }); } catch { /* keluar tetap lokal */ }
+    location.reload();
+  });
+  updateCta();
+}
+
+muatAuth();
