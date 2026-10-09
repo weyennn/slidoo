@@ -28,6 +28,55 @@ docker run -d --name slidoo --restart unless-stopped \
 
 The example above serves the app at `/slidoo/`; use the build argument `/` for root hosting.
 
+## Masuk dengan Google (opsional)
+
+Slidoo can require a Google sign-in with a UGM mailbox before anyone may upload
+or manage decks. It is off unless the server is given credentials, so an
+unconfigured deployment behaves exactly as before.
+
+Set these in `.env`:
+
+| Variable | Purpose |
+| --- | --- |
+| `GOOGLE_CLIENT_ID` | OAuth client for Slidoo itself (Web application) |
+| `GOOGLE_CLIENT_SECRET` | Secret for that client |
+| `GOOGLE_REDIRECT_URI` | Registered redirect URI, exactly as in the console |
+| `SLIDOO_SESSION_SECRET` | Random key signing the session cookie (`openssl rand -base64 48`) |
+| `SLIDOO_ALLOWED_DOMAINS` | Optional; defaults to `ugm.ac.id,mail.ugm.ac.id` |
+| `SLIDOO_SESSION_DAYS` | Optional; session lifetime, default 7 |
+| `SLIDOO_COOKIE_SECURE` | Set `1` when served over HTTPS |
+
+Register this redirect URI on the client:
+
+```text
+https://<host>/slidoo/api/auth/callback
+```
+
+What changes once it is configured:
+
+- The deck list, upload and delete require a signed-in UGM account
+  (`GET /api/decks` answers 401 without a session).
+- Every deck records its owner in `slides/<id>/meta.json`. A deck without that
+  file is treated as shared and visible to every signed-in user, so decks that
+  predate ownership do not disappear.
+- A deck belonging to someone else answers exactly like a missing one: 404,
+  both on the API and for its built bundle under `assets/`, so guessing a URL
+  does not open another person's deck.
+- Auth routes: `GET /api/auth/me`, `GET /api/auth/login`, `GET /api/auth/callback`,
+  `POST /api/auth/logout`.
+- Login uses the authorization-code flow with PKCE (S256) and a `nonce`; the
+  state, nonce and verifier live in a short-lived httpOnly cookie, never in the
+  URL, and the verifier is only ever sent to Google's token endpoint.
+
+Generate the session key with:
+
+```sh
+openssl rand -base64 48
+```
+
+Until the credentials are filled in, `GET /api/auth/me` reports
+`"authEnabled": false` and the Google button stays hidden.
+
 ## Release checks
 
 - Confirm the image build succeeds from a clean checkout.

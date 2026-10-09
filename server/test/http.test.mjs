@@ -58,6 +58,42 @@ after(async () => {
   await fs.rm(workspace, { recursive: true, force: true });
 });
 
+test('lists decks and deletes one, refusing unknown or unsafe ids', async () => {
+  const base = await start();
+  await fs.mkdir(path.join(workspace, 'slides', 'alpha-deck'));
+  await fs.mkdir(path.join(workspace, 'slides', 'beta-deck'));
+
+  const listed = await (await fetch(`${base}api/decks`)).json();
+  assert.deepEqual(listed.decks, ['alpha-deck', 'beta-deck']);
+
+  // A deck that is not there is a 404, not a silent success.
+  assert.equal((await fetch(`${base}api/decks/ghost-deck`, { method: 'DELETE' })).status, 404);
+
+  // Ids that could escape `slides/` are refused. `..` may never arrive as a deck
+  // id at all: fetch normalises the path first, so it falls through to the
+  // generic method guard. Either way nothing may be removed.
+  for (const bad of ['Upper', 'has%20space', 'a_b', 'a%2Fb']) {
+    const res = await fetch(`${base}api/decks/${bad}`, { method: 'DELETE' });
+    assert.equal(res.status, 400, `${bad} -> ${res.status}`);
+  }
+  const traversal = await fetch(`${base}api/decks/..`, { method: 'DELETE' });
+  assert.ok(traversal.status === 404 || traversal.status === 405, `.. -> ${traversal.status}`);
+  assert.deepEqual((await fs.readdir(path.join(workspace, 'slides'))).sort(), ['alpha-deck', 'beta-deck']);
+
+  // A real deck is removed, and the listing reflects it.
+  const removed = await fetch(`${base}api/decks/alpha-deck`, { method: 'DELETE' });
+  assert.equal(removed.status, 200);
+  const body = await removed.json();
+  assert.equal(body.id, 'alpha-deck');
+  assert.equal(body.removed, true);
+  assert.deepEqual((await fs.readdir(path.join(workspace, 'slides'))).sort(), ['beta-deck']);
+  assert.deepEqual((await (await fetch(`${base}api/decks`)).json()).decks, ['beta-deck']);
+
+  // The collection endpoint rejects methods it does not implement.
+  assert.equal((await fetch(`${base}api/decks`, { method: 'DELETE' })).status, 405);
+  assert.equal((await fetch(`${base}api/decks/alpha-deck`, { method: 'GET' })).status, 405);
+});
+
 test('serves the upload page, its assets and the public config', async () => {
   const base = await start();
   const page = await fetch(`${base}upload`);

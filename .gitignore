@@ -14,3 +14,7 @@ backups/
 
 # Slidoo server build output (generated)
 .slidoo/
+
+# Data runtime: deck pengguna, bukan kode
+slides/
+.slidoo/

@@ -7,8 +7,20 @@ services:
     image: slidoo:local
     container_name: slidoo
     restart: unless-stopped
+    # `.env` is only used for ${...} substitution unless it is passed in
+    # explicitly; this makes OPEN_SLIDE_*/SLIDOO_*/ANTHROPIC_* reach the container.
+    env_file:
+      - .env
     ports:
       - "${OPEN_SLIDE_BIND:-127.0.0.1}:${OPEN_SLIDE_PORT:-8080}:8080"
+    volumes:
+      # Runtime state: generated decks, themes and shared assets live in the
+      # repository on the host so they survive `docker compose up --build`
+      # recreating the container. Do not mount the whole repo over /app: the
+      # image node_modules and built site would be hidden.
+      - ./slides:/app/slides
+      - ./themes:/app/themes
+      - ./assets:/app/assets
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 30s
