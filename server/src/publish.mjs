@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { isDeckId, listDecks } from './deck.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -33,6 +35,7 @@ const MANAGE_PANEL = (base) => `
   .slidoo-deck-delete:hover { background: #fdecec; border-color: #b3261e; color: #b3261e; }
   .slidoo-deck-delete:focus-visible { outline: 2px solid #01416b; outline-offset: 2px; }
   .slidoo-deck-delete[disabled] { opacity: .5; cursor: progress; }
+  .slidoo-deck-delete { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border-radius: 999px; }
   /* Footer we add for cards that ship none, so the button is never orphaned. */
   .slidoo-deck-row { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 
@@ -101,13 +104,16 @@ const MANAGE_PANEL = (base) => `
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'slidoo-deck-delete';
-      button.textContent = 'Hapus';
+      button.dataset.id = id;
+      button.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>'; button.setAttribute('aria-label', 'Hapus deck');
       button.title = 'Hapus deck ini';
       button.addEventListener('click', async (event) => {
         event.preventDefault();
         event.stopPropagation();
         if (!confirm('Hapus deck "' + id + '"? Tindakan ini tidak bisa dibatalkan.')) return;
         button.disabled = true;
+        removed.add(id);
+        sweep();
         try {
           const response = await fetch(base + 'api/decks/' + encodeURIComponent(id), {
             method: 'DELETE',
@@ -117,38 +123,88 @@ const MANAGE_PANEL = (base) => `
             const body = await response.json().catch(() => ({}));
             throw new Error(body?.error?.message || ('HTTP ' + response.status));
           }
-          const card = button.closest('div.group');
-          if (card) card.remove();
+          
+          
         } catch (error) {
           showError('Gagal menghapus: ' + error.message, true);
           button.disabled = false;
+          removed.delete(id);
+          for (const link of document.querySelectorAll('#root a[href*="/s/"]')) {
+            if (deckIdFromLink(link) !== id) continue;
+            const back = cardFor(link);
+            if (back) back.style.display = '';
+          }
+          sweep();
         }
       });
       return button;
     }
 
+    // Delete buttons live in their own layer above the page, positioned over
+    // each card. React re-renders cards and wipes foreign children, so buttons
+    // injected into the cards kept disappearing and reappearing elsewhere.
+    const layer = document.createElement('div');
+    layer.id = 'slidoo-delete-layer';
+    layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:40;';
+    document.body.append(layer);
+    const buttons = new Map();
+    const removed = new Set();
+    // Only decks this person owns get a delete button.
+    let owned = null;
+    fetch(base + 'api/decks', { credentials: 'same-origin' })
+      .then((reply) => (reply.ok ? reply.json() : null))
+      .then((data) => {
+        if (!data || !Array.isArray(data.owned)) return;
+        owned = new Set(data.owned);
+        tick();
+      })
+      .catch(() => {});
     function sweep() {
+      const seen = new Set();
       for (const link of document.querySelectorAll('#root a[href*="/s/"]')) {
         const id = deckIdFromLink(link);
-        if (!id) continue;
+        if (!id || seen.has(id)) continue;
+        if (removed.has(id)) {
+          // Deleted a moment ago: keep its card hidden even if React draws it again.
+          const gone = cardFor(link);
+          if (gone) gone.style.display = 'none';
+          continue;
+        }
         const card = cardFor(link);
         if (!card) continue;
-        let row = footerFor(card) || card.querySelector('.slidoo-deck-row');
-        if (!row) {
-          // Card ships no footer: give it one so the button has a home.
-          row = document.createElement('div');
-          row.className = 'slidoo-deck-row';
-          card.append(row);
+        if (!owned || !owned.has(id)) continue;
+        seen.add(id);
+        let button = buttons.get(id);
+        if (!button) {
+          button = makeButton(id);
+          button.style.position = 'fixed';
+          button.style.pointerEvents = 'auto';
+          buttons.set(id, button);
+          layer.append(button);
         }
-        // Re-insert every pass: React wipes unknown children on re-render.
-        if (!row.querySelector('.slidoo-deck-delete')) row.append(makeButton(id));
+        const rect = card.getBoundingClientRect();
+        const visible = rect.width > 0 && rect.bottom > 0 && rect.top < innerHeight;
+        button.style.display = visible ? '' : 'none';
+        button.style.left = (rect.right - 44) + 'px';
+        button.style.top = (rect.top + 8) + 'px';
+      }
+      for (const [id, button] of buttons) {
+        if (!seen.has(id)) {
+          button.remove();
+          buttons.delete(id);
+        }
       }
     }
+    let frame = 0;
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; tick(); });
+    };
+    addEventListener('scroll', schedule, { passive: true });
+    addEventListener('resize', schedule);
 
     const onHome = () => location.pathname.replace(/\\/?$/, '/') === base;
     function tick() {
-      if (onHome()) sweep();
-      else hideSignin();
+      if (onHome()) { layer.hidden = false; sweep(); } else { layer.hidden = true; hideSignin(); }
     }
     tick();
     let tickQueued = false;
@@ -276,6 +332,202 @@ const MY_DECKS = (base) => `
   })();
 </script>
 `;
+  const CHAT_PANEL = (base) => `
+<div id="slidoo-chat" hidden>
+  <div class="head"><strong>Ubah deck</strong><button id="slidoo-chat-toggle" type="button" aria-label="Lipat atau buka">−</button></div>
+  <div id="slidoo-chat-body">
+    <p class="hint">Contoh: "ganti judul halaman 2 jadi Tujuan Penelitian".</p>
+    <textarea id="slidoo-chat-input" rows="3" maxlength="500" placeholder="Tulis perubahan…"></textarea>
+    <div class="row">
+      <button id="slidoo-chat-send" type="button" class="primary">Kirim</button>
+      <button id="slidoo-chat-undo" type="button">Batalkan</button>
+    </div>
+    <p id="slidoo-chat-status" role="status" aria-live="polite"></p>
+    <a id="slidoo-chat-live" hidden>Sunting langsung di slide</a>
+  </div>
+  <div id="slidoo-chat-grip" aria-hidden="true"></div>
+</div>
+<style>
+  #slidoo-chat { position: fixed; top: 84px; right: 16px; z-index: 60; width: 260px; padding: 10px 12px 14px; background: #fff; color: #0e2841; border: 1px solid #dce5ec; border-radius: 12px; box-shadow: 0 10px 26px rgba(1, 65, 107, .16); font: 400 13px/1.4 Arial, Helvetica, sans-serif; }
+  #slidoo-chat[hidden], #slidoo-chat-body[hidden] { display: none; }
+  #slidoo-chat .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; cursor: move; touch-action: none; user-select: none; }
+  #slidoo-chat .hint { margin: 0 0 6px; color: #5a6b7c; font-size: 12px; }
+  #slidoo-chat textarea { width: 100%; resize: vertical; padding: 6px 8px; border: 1px solid #c8d7e2; border-radius: 8px; font: inherit; color: inherit; }
+  #slidoo-chat .row { display: flex; gap: 6px; margin-top: 6px; }
+  #slidoo-chat button { flex: 1; padding: 7px 10px; border-radius: 999px; border: 1px solid #c8d7e2; background: #fff; color: #01416b; font: 700 12px/1 Arial, sans-serif; cursor: pointer; }
+  #slidoo-chat button.primary { background: #01416b; border-color: #01416b; color: #fff; }
+  #slidoo-chat button:disabled { opacity: .5; cursor: progress; }
+  #slidoo-chat #slidoo-chat-toggle { flex: none; width: 24px; height: 24px; padding: 0; }
+  #slidoo-chat-status { margin: 6px 0 0; min-height: 1.3em; font-size: 12px; }
+  #slidoo-chat-live { display: block; margin-top: 8px; padding: 7px 10px; border-radius: 999px; border: 1px dashed #9fb3c6; color: #01416b; font: 700 12px/1 Arial, sans-serif; text-align: center; text-decoration: none; }
+  #slidoo-chat-live[hidden] { display: none; }
+  #slidoo-chat-grip { position: absolute; right: 2px; bottom: 2px; width: 14px; height: 14px; cursor: nwse-resize; touch-action: none; border-radius: 2px; background: linear-gradient(135deg, transparent 50%, #9fb3c6 50%); }
+  @media (max-width: 560px) { #slidoo-chat { left: 12px; right: 12px; width: auto; top: 72px; } #slidoo-chat-grip { display: none; } }
+</style>
+<script>
+  (() => {
+    const base = ${JSON.stringify(base)};
+    const panel = document.getElementById('slidoo-chat');
+    const head = panel.querySelector('.head');
+    const toggle = document.getElementById('slidoo-chat-toggle');
+    const content = document.getElementById('slidoo-chat-body');
+    const grip = document.getElementById('slidoo-chat-grip');
+    const input = document.getElementById('slidoo-chat-input');
+    const send = document.getElementById('slidoo-chat-send');
+    const undo = document.getElementById('slidoo-chat-undo');
+    const status = document.getElementById('slidoo-chat-status');
+    const KEY = 'slidoo-chat-box';
+    let deckId = null;
+    let busy = false;
+    let drag = null;
+    let resize = null;
+
+    const small = () => matchMedia('(max-width: 560px)').matches;
+    const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+    const say = (text, error) => {
+      status.textContent = text;
+      status.style.color = error ? '#b3261e' : '#0e2841';
+    };
+    const lock = (locked) => {
+      busy = locked;
+      send.disabled = locked;
+      undo.disabled = locked;
+    };
+    function loadBox() {
+      try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (_) { return null; }
+    }
+    function saveBox() {
+      try {
+        localStorage.setItem(KEY, JSON.stringify({
+          left: parseInt(panel.style.left, 10),
+          top: parseInt(panel.style.top, 10),
+          width: parseInt(panel.style.width, 10),
+        }));
+      } catch (_) { }
+    }
+    function placeBox() {
+      if (small()) return;
+      const saved = loadBox();
+      if (!saved || !Number.isFinite(saved.left) || !Number.isFinite(saved.top)) return;
+      const width = clamp(Number.isFinite(saved.width) ? saved.width : 260, 220, 520);
+      panel.style.width = width + 'px';
+      panel.style.left = clamp(saved.left, 0, innerWidth - width) + 'px';
+      panel.style.top = clamp(saved.top, 0, innerHeight - 40) + 'px';
+      panel.style.right = 'auto';
+    }
+    function deckFromPath() {
+      const prefix = base + 's/';
+      if (!location.pathname.startsWith(prefix)) return null;
+      const id = location.pathname.slice(prefix.length).split('/')[0];
+      try { return id ? decodeURIComponent(id) : null; } catch (_) { return null; }
+    }
+    async function sync() {
+      const id = deckFromPath();
+      if (!id || document.fullscreenElement) { panel.hidden = true; deckId = null; return; }
+      if (id === deckId) return;
+      deckId = id;
+      panel.hidden = true;
+      try {
+        const response = await fetch(base + 'api/decks', { credentials: 'same-origin' });
+        if (!response.ok) return;
+        const data = await response.json();
+        if (deckFromPath() === id && Array.isArray(data.decks) && data.decks.includes(id)) {
+          panel.hidden = false;
+          placeBox();
+          say('');
+          const live = document.getElementById('slidoo-chat-live');
+          live.hidden = true;
+          fetch(base + 'edit/__status', { credentials: 'same-origin' })
+            .then((reply) => (reply.ok ? reply.json() : null))
+            .then((info) => {
+              if (!info || !info.enabled || deckFromPath() !== id) return;
+              live.href = base + 'edit/s/' + encodeURIComponent(id);
+              live.hidden = false;
+            })
+            .catch(() => {});
+        }
+      } catch (_) { }
+    }
+    async function call(action, payload) {
+      const response = await fetch(base + 'api/decks/' + encodeURIComponent(deckId) + '/' + action, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error((data.error && data.error.message) || ('Gagal (HTTP ' + response.status + ').'));
+      return data;
+    }
+    async function run(action, payload, pending, fallback) {
+      if (busy) return;
+      lock(true);
+      say(pending);
+      try {
+        const data = await call(action, payload);
+        say((data.summary || fallback) + ' Memuat ulang…');
+        setTimeout(() => location.reload(), 1200);
+      } catch (error) {
+        say(error.message, true);
+        lock(false);
+      }
+    }
+
+    head.addEventListener('pointerdown', (event) => {
+      if (small() || event.target.closest('button')) return;
+      const rect = panel.getBoundingClientRect();
+      drag = { dx: event.clientX - rect.left, dy: event.clientY - rect.top };
+      head.setPointerCapture(event.pointerId);
+    });
+    head.addEventListener('pointermove', (event) => {
+      if (!drag) return;
+      panel.style.left = clamp(event.clientX - drag.dx, 0, innerWidth - panel.offsetWidth) + 'px';
+      panel.style.top = clamp(event.clientY - drag.dy, 0, innerHeight - 40) + 'px';
+      panel.style.right = 'auto';
+    });
+    const endDrag = () => { if (drag) { drag = null; saveBox(); } };
+    head.addEventListener('pointerup', endDrag);
+    head.addEventListener('pointercancel', endDrag);
+
+    grip.addEventListener('pointerdown', (event) => {
+      if (small()) return;
+      resize = { x: event.clientX, w: panel.offsetWidth };
+      grip.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    });
+    grip.addEventListener('pointermove', (event) => {
+      if (!resize) return;
+      panel.style.width = clamp(resize.w + event.clientX - resize.x, 220, 520) + 'px';
+    });
+    const endResize = () => { if (resize) { resize = null; saveBox(); } };
+    grip.addEventListener('pointerup', endResize);
+    grip.addEventListener('pointercancel', endResize);
+
+    send.addEventListener('click', () => {
+      const text = input.value.trim();
+      if (!text) { say('Tulis dulu perubahannya.', true); return; }
+      run('edit', { instruction: text }, 'Sedang mengubah deck, bisa 10-20 detik', 'Perubahan tersimpan.');
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) send.click();
+    });
+    undo.addEventListener('click', () => run('undo', null, 'Memulihkan versi sebelumnya…', 'Versi sebelumnya dipulihkan.'));
+    toggle.addEventListener('click', () => {
+      const collapsed = content.hidden;
+      content.hidden = !collapsed;
+      toggle.textContent = collapsed ? '−' : '+';
+    });
+    for (const method of ['pushState', 'replaceState']) {
+      const original = history[method];
+      history[method] = function (...args) { const result = original.apply(this, args); sync(); return result; };
+    }
+    addEventListener('popstate', sync);
+    document.addEventListener('fullscreenchange', sync);
+    sync();
+  })();
+</script>
+`;
+
 const UPLOAD_LINK = (base) => `
 <a id="slidoo-upload-link" href="${base}upload" hidden>+ Unggah dokumen</a>
 <style>
@@ -327,7 +579,7 @@ export class Publisher {
 
   /** Rebuild the site. Calls are serialised; each resolves when its build is live. */
   publish() {
-    const run = this.queue.then(() => this.#build());
+    const run = this.queue.then(() => this.#build()).then(() => { this.version = (this.version ?? 0) + 1; });
     this.queue = run.catch(() => {});
     return run;
   }
@@ -348,12 +600,12 @@ export class Publisher {
     await this.#prune();
   }
 
-  #run(outDir) {
+  #run(outDir, slidesDir = null) {
     const bin = path.join(this.config.root, 'node_modules', '@open-slide', 'core', 'bin.js');
     return new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [bin, 'build', '--out-dir', outDir], {
         cwd: this.config.root,
-        env: { ...process.env, OPEN_SLIDE_BASE: this.config.base, NO_COLOR: '1' },
+        env: { ...process.env, OPEN_SLIDE_BASE: this.config.base, NO_COLOR: '1', ...(slidesDir ? { SLIDOO_SLIDES_DIR: slidesDir } : {}) },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let output = '';
@@ -370,11 +622,72 @@ export class Publisher {
     });
   }
 
+  /**
+   * Build roots for one signed-in user, newest first: a site that holds only
+   * the decks this user may see. Rebuilt lazily after every publish().
+   */
+  async rootsFor(email) {
+    const key = createHash('sha256').update(String(email).trim().toLowerCase()).digest('hex').slice(0, 32);
+    this.userBuilds ??= new Map();
+    let entry = this.userBuilds.get(key);
+    if (!entry) {
+      entry = { roots: [], version: -1, pending: null, failedAt: 0, error: null };
+      this.userBuilds.set(key, entry);
+    }
+    if (entry.version === (this.version ?? 0) && entry.roots.length > 0) return entry.roots;
+    // A deck that breaks this user's build would otherwise be rebuilt on every request.
+    if (entry.error && Date.now() - entry.failedAt < 15000) throw entry.error;
+    if (!entry.pending) {
+      const run = this.queue.then(() => this.#buildFor(key, email, entry));
+      this.queue = run.catch(() => {});
+      entry.pending = run
+        .then(() => { entry.error = null; })
+        .catch((error) => { entry.error = error; entry.failedAt = Date.now(); throw error; })
+        .finally(() => { entry.pending = null; });
+    }
+    await entry.pending;
+    return entry.roots;
+  }
+
+  /** One user's site: a folder of links to their decks, built on its own. */
+  async #buildFor(key, email, entry) {
+    const version = this.version ?? 0;
+    const started = Date.now();
+    const slidesDir = path.join(this.config.root, '.slidoo', 'users', key, 'slides');
+    await fs.rm(slidesDir, { recursive: true, force: true });
+    await fs.mkdir(slidesDir, { recursive: true });
+    const decks = await listDecks(this.config.root, { email });
+    let linked = 0;
+    for (const deck of decks) {
+      const id = typeof deck === 'string' ? deck : deck?.id;
+      if (!id || !isDeckId(id)) continue;
+      await fs.symlink(path.join(this.config.root, 'slides', id), path.join(slidesDir, id), 'dir');
+      linked += 1;
+    }
+    const userBuilds = path.join(this.buildsDir, 'u-' + key);
+    const outDir = path.join(userBuilds, String(Date.now()));
+    await fs.mkdir(userBuilds, { recursive: true });
+    try {
+      await this.#run(outDir, path.relative(this.config.root, slidesDir));
+      await this.#brand(outDir);
+    } catch (error) {
+      await fs.rm(outDir, { recursive: true, force: true });
+      throw error;
+    }
+    entry.roots = [outDir, ...entry.roots].slice(0, 2);
+    entry.version = version;
+    for (const dirent of await fs.readdir(userBuilds, { withFileTypes: true })) {
+      const dir = path.join(userBuilds, dirent.name);
+      if (dirent.isDirectory() && !entry.roots.includes(dir)) await fs.rm(dir, { recursive: true, force: true });
+    }
+    this.log.info('[build] user ' + key.slice(0, 8) + ': ' + linked + ' deck, live in ' + (Date.now() - started) + ' ms');
+  }
+
   async #brand(outDir) {
     const file = path.join(outDir, 'index.html');
     let html = await fs.readFile(file, 'utf8');
     html = html.replace('<title>open-slide</title>', '<title>Slidoo</title>');
-    html = html.replace('</body>', `${MY_DECKS(this.config.base)}${UPLOAD_LINK(this.config.base)}${MANAGE_PANEL(this.config.base)}</body>`);
+    html = html.replace('</body>', `${UPLOAD_LINK(this.config.base)}${CHAT_PANEL(this.config.base)}${MANAGE_PANEL(this.config.base)}</body>`);
     await fs.writeFile(file, html, 'utf8');
   }
 

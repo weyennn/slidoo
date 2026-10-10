@@ -284,6 +284,18 @@ function contentPage(name, slide, spec) {
       .map((line) => indent + line)
       .join('\n');
 
+  if (slide.layout === 'figure' && slide.figure) {
+    const caption = slide.body ? `\n      <p style={{ fontFamily: GAMA, fontSize: 28, lineHeight: 1.5, color: INK.muted, margin: '32px 0 0' }}>${jsxText(slide.body)}</p>` : '';
+    return `const ${name}: Page = () => (
+  <${content}>
+${head('    ')}
+    <div style={{ display: 'flex', alignItems: 'center', gap: 56, marginTop: 40 }}>
+      <img src={${slide.figure.variable}} alt={${JSON.stringify(slide.title)}} style={{ maxWidth: 1000, maxHeight: 640, objectFit: 'contain' }} />
+      <div style={{ flex: 1 }}>${caption}</div>
+    </div>
+  </${content}>
+);`;
+  }
   if (slide.layout === 'section') {
     const body = slide.body
       ? `\n      <p style={{ fontFamily: GAMA, fontSize: 30, lineHeight: 1.5, color: INK.muted, margin: '28px 0 0', maxWidth: 900 }}>\n        ${jsxText(slide.body)}\n      </p>`
@@ -333,7 +345,45 @@ ${body}
  * Render an outline as the source of `slides/<id>/index.tsx`.
  * @param {import('./outline.mjs').Outline} outline
  */
+const ARROWS = /[\u2190-\u21FF\u27A1-\u27BF\u25B6\u25BA]/g;
+const MARKS = /[\u2713\u2714\u2717\u2718\u2605\u2606\u25CF\u25C6\u2022\u25E6]/g;
+
+/** Plain text for slides: no arrows, check marks, emoji, ellipsis or long dashes. */
+export function plainText(value) {
+  if (typeof value !== 'string') return value;
+  return value
+    .replace(ARROWS, '')
+    .replace(MARKS, '')
+    .replace(/\p{Extended_Pictographic}/gu, '')
+    .replace(/\u2026|\.{3}/g, '')
+    .replace(/[\u2014\u2013]/g, ' - ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function plainOutline(outline) {
+  return {
+    ...outline,
+    title: plainText(outline.title),
+    subtitle: plainText(outline.subtitle),
+    slides: (outline.slides ?? []).map((slide) => ({
+      ...slide,
+      eyebrow: plainText(slide.eyebrow),
+      title: plainText(slide.title),
+      body: plainText(slide.body),
+      notes: plainText(slide.notes),
+      bullets: (slide.bullets ?? []).map(plainText).filter(Boolean),
+      cards: (slide.cards ?? []).map((card) => ({ ...card, heading: plainText(card.heading), body: plainText(card.body) })),
+    })),
+  };
+}
+
 export function renderDeck(outline, { slideId, themeId, prelude, createdAt, source }) {
+  outline = plainOutline(outline);
+  // Each picture slide imports its own copy from the deck's assets folder.
+  outline.slides = outline.slides.map((slide, i) => (slide.figure ? { ...slide, figure: { ...slide.figure, variable: `figure${i}` } } : slide));
+  const figureImports = outline.slides.filter((slide) => slide.figure).map((slide) => `import ${slide.figure.variable} from './assets/${slide.figure.name}';`).join('\n');
+
   const spec = THEME_SPECS[themeId];
   const names = outline.slides.map((_, i) => `Slide${String(i + 2).padStart(2, '0')}`);
   const pages = outline.slides.map((slide, i) => contentPage(names[i], slide, spec));
@@ -351,6 +401,8 @@ export function renderDeck(outline, { slideId, themeId, prelude, createdAt, sour
 
   return `${origin}import type { SlideMeta } from '@open-slide/core';
 ${prelude.replace(/osd-gama-fonts-[a-z0-9-]+/i, `osd-gama-fonts-${slideId}`)}
+
+${figureImports}
 
 ${components(spec)}
 
@@ -374,7 +426,20 @@ export default [${order.join(', ')}] satisfies Page[];
 }
 
 /** Write the deck into `slides/<id>/index.tsx` and return its id. */
+/** Custom themes are stored per owner; register one so this deck can use it. */
+async function ensureCustomTheme(root, themeId, owner) {
+  const themes = await import('./themes.mjs');
+  if (!themes.isCustomId(themeId)) return;
+  const { UserError } = await import('./errors.mjs');
+  const meta = await themes.getCustomTheme(root, owner, themeId);
+  if (!meta) throw new UserError('Tema tidak ditemukan.', { status: 404, code: 'bad_theme' });
+  const base = await themes.readBase(root);
+  await fs.writeFile(path.join(root, 'themes', `${themeId}.demo.tsx`), themes.buildDemo(base, meta.colors), 'utf8');
+  THEME_SPECS[themeId] = themes.themeSpec(meta.colors);
+}
+
 export async function writeDeck(root, outline, { themeId, source, owner = null }) {
+  await ensureCustomTheme(root, themeId, owner);
   const prelude = await loadThemePrelude(root, themeId);
   const slidesRoot = path.join(root, 'slides');
   let slideId = newSlideId(outline.title);
@@ -391,6 +456,12 @@ export async function writeDeck(root, outline, { themeId, source, owner = null }
   const createdAt = new Date().toISOString();
   const code = renderDeck(outline, { slideId, themeId, prelude, createdAt, source });
   await fs.writeFile(path.join(slidesRoot, slideId, 'index.tsx'), code, 'utf8');
+  for (const slide of outline.slides ?? []) {
+    if (!slide.figure || !/^gambar-\d+\.(png|jpg|gif)$/.test(slide.figure.name)) continue;
+    await fs.mkdir(path.join(slidesRoot, slideId, 'assets'), { recursive: true });
+    await fs.writeFile(path.join(slidesRoot, slideId, 'assets', slide.figure.name), slide.figure.data);
+  }
+
   // Ownership sits beside the deck, not inside it. `open-slide build` ignores
   // extra files in a deck folder, so this cannot break the site build.
   await writeDeckMeta(root, slideId, { owner, createdAt });

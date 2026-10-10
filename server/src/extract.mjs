@@ -206,7 +206,7 @@ export function markdownToBlocks(source) {
       flush();
       if (/^\|[\s:|-]+\|$/.test(line)) continue;
       const cells = line.slice(1, -1).split('|').map((c) => clean(stripInlineMarkdown(c))).filter(Boolean);
-      if (cells.length) blocks.push({ kind: 'para', text: cells.join(' — ') });
+      if (cells.length) blocks.push({ kind: 'para', text: cells.join(', ') });
       continue;
     }
     paragraph.push(line.replace(/^>\s?/, ''));
@@ -241,8 +241,20 @@ function docxHeadingStyles(stylesXml) {
   return levels;
 }
 
+const MAX_IMAGES = 8;
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+
+/** Real picture formats only, checked by their first bytes. SVG and EMF are dropped. */
+function pictureKind(data) {
+  if (!data || data.length < 4) return null;
+  if (data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) return 'png';
+  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'jpg';
+  if (data.toString('latin1', 0, 4) === 'GIF8') return 'gif';
+  return null;
+}
+
 function docxToDocument(buffer) {
-  const entries = readZipEntries(buffer, ['word/document.xml', 'word/styles.xml', 'docProps/core.xml']);
+  const entries = readZipEntries(buffer, ['word/document.xml', 'word/styles.xml', 'docProps/core.xml', 'word/_rels/document.xml.rels']);
   const documentXml = entries.get('word/document.xml')?.toString('utf8');
   if (!documentXml) throw new UserError('File ini bukan dokumen DOCX yang valid.');
 
@@ -253,8 +265,11 @@ function docxToDocument(buffer) {
   const blocks = [];
   let title = coreTitle ? clean(decodeXml(coreTitle)) : '';
 
+  const imageRefs = [];
   for (const match of documentXml.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
     const body = match[1];
+    for (const embed of body.matchAll(/<a:blip\b[^>]*\br:embed="([^"]+)"/g)) imageRefs.push({ rid: embed[1], afterBlock: blocks.length });
+    for (const legacy of body.matchAll(/<v:imagedata\b[^>]*\br:id="([^"]+)"/g)) imageRefs.push({ rid: legacy[1], afterBlock: blocks.length });
     const text = clean(
       decodeXml(
         body
@@ -289,7 +304,29 @@ function docxToDocument(buffer) {
       blocks.push({ kind: 'para', text });
     }
   }
-  return { title, blocks };
+  // Pictures: PNG, JPEG and GIF only, a few per document, each kept small.
+  const relXml = entries.get('word/_rels/document.xml.rels')?.toString('utf8') ?? '';
+  const relTarget = new Map(
+    [...relXml.matchAll(/<Relationship\b[^>]*>/g)].map((m) => [m[0].match(/\bId="([^"]+)"/)?.[1], m[0].match(/\bTarget="([^"]+)"/)?.[1]]),
+  );
+  const picked = [];
+  const seen = new Set();
+  for (const ref of imageRefs) {
+    const target = relTarget.get(ref.rid);
+    if (!target || !/^media\//.test(target) || seen.has(target)) continue;
+    seen.add(target);
+    picked.push({ ref, file: 'word/' + target });
+    if (picked.length >= MAX_IMAGES) break;
+  }
+  const media = picked.length ? readZipEntries(buffer, picked.map((p) => p.file)) : new Map();
+  const images = [];
+  for (const { ref, file } of picked) {
+    const data = media.get(file);
+    const ext = pictureKind(data);
+    if (!ext || data.length > MAX_IMAGE_BYTES) continue;
+    images.push({ afterBlock: ref.afterBlock, ext, name: `gambar-${images.length + 1}.${ext}`, data });
+  }
+  return { title, blocks, images };
 }
 
 async function pdfToDocument(buffer) {
@@ -333,7 +370,26 @@ async function pdfToDocument(buffer) {
       'PDF ini tidak punya teks yang bisa dibaca (kemungkinan hasil pindai). Unggah versi yang teksnya bisa disalin.',
     );
   }
-  return { title: '', blocks };
+  // Pictures come from the PDF itself, placed at the start of their page in the text.
+  const { extractPdfImages } = await import('./pdfimages.mjs');
+  const pageStarts = [];
+  let chars = 0;
+  for (const lines of pageLines) {
+    pageStarts.push(chars);
+    chars += lines.join(' ').length;
+  }
+  const blockAtPage = (page) => {
+    const offset = pageStarts[Math.min(Math.max(page - 1, 0), pageStarts.length - 1)] ?? 0;
+    let total = 0;
+    for (let i = 0; i < blocks.length; i++) {
+      if (total >= offset) return i;
+      total += blocks[i].text.length;
+    }
+    return blocks.length;
+  };
+  const found = await extractPdfImages(buffer).catch(() => []);
+  const images = found.map((image, index) => ({ ...image, name: `gambar-${index + 1}.png`, afterBlock: blockAtPage(image.page) }));
+  return { title: '', blocks, images };
 }
 
 function decodeText(buffer) {
@@ -415,7 +471,11 @@ export async function extractDocument(buffer, filename) {
   }
   // The title is shown on the cover; don't repeat it as the first section.
   const body = blocks[0].text === title ? blocks.slice(1) : blocks;
-  return { title, blocks: body.length ? body : blocks };
+  const finalBlocks = body.length ? body : blocks;
+  // The title block may have been dropped from the front, which moves every picture up by one.
+  const shift = body !== blocks ? 1 : 0;
+  const images = (doc.images ?? []).map((image) => ({ ...image, afterBlock: Math.max(0, Math.min(image.afterBlock - shift, finalBlocks.length)) }));
+  return { title, blocks: finalBlocks, images };
 }
 
 /** Flatten blocks back to plain text (used as model input). */

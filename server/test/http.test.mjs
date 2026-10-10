@@ -99,7 +99,7 @@ test('serves the upload page, its assets and the public config', async () => {
   const page = await fetch(`${base}upload`);
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy'), /default-src 'self'/);
-  assert.match(await page.text(), /<title>Unggah dokumen — Slidoo<\/title>/);
+  assert.match(await page.text(), /<title>Unggah dokumen - Slidoo<\/title>/);
   assert.equal((await fetch(`${base}upload.js`)).headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal((await fetch(`${base}fonts/Gama-Sans-Bold.otf`)).status, 200);
 

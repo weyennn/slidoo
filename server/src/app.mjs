@@ -205,7 +205,15 @@ export function createApp(config, log = console) {
     }
 
     const themeId = url.searchParams.get('theme') ?? THEMES[0].id;
-    if (!THEMES.some((t) => t.id === themeId)) throw new UserError('Tema tidak dikenal.', { code: 'bad_theme' });
+    const { isCustomId, getCustomTheme } = await import('./themes.mjs');
+    if (isCustomId(themeId)) {
+      // A custom theme only counts if it belongs to the person uploading.
+      if (!(await getCustomTheme(config.root, currentUser(req)?.email, themeId))) {
+        throw new UserError('Tema tidak ditemukan.', { status: 404, code: 'bad_theme' });
+      }
+    } else if (!THEMES.some((t) => t.id === themeId)) {
+      throw new UserError('Tema tidak dikenal.', { code: 'bad_theme' });
+    }
 
     const pagesParam = url.searchParams.get('pages') ?? 'auto';
     let pages = null;
@@ -260,17 +268,29 @@ export function createApp(config, log = console) {
     if (auth.enabled && !(await deckVisibleTo(config.root, id, currentUser(req)?.email))) {
       throw new UserError('Deck tidak ditemukan.', { status: 404, code: 'not_found' });
     }
+    // Only the owner may delete. A deck without an owner is shared with everyone,
+    // so nobody can remove it from the page.
+    if (auth.enabled) {
+      const { deckOwner } = await import('./deck.mjs');
+      const owner = await deckOwner(config.root, id);
+      if (!owner) throw new UserError('Deck bersama tidak bisa dihapus dari sini.', { status: 403, code: 'shared_deck' });
+      if (owner !== String(currentUser(req)?.email ?? '').trim().toLowerCase()) {
+        throw new UserError('Deck tidak ditemukan.', { status: 404, code: 'not_found' });
+      }
+    }
     await removeDeck(config.root, id);
     log.info(`[deck] removed slides/${id}`);
     try {
-      await publisher.publish();
+      // The deck is already gone; rebuild in the background so the answer need not wait.
+      publisher.version = (publisher.version ?? 0) + 1;
+      publisher.publish().catch((error) => log.error('[delete] rebuild failed:', error));
     } catch (error) {
       // The deck is gone either way; report that the site could not be rebuilt
       // instead of pretending the removal failed.
       log.error('[deck] rebuild after delete failed:', error);
       return sendJson(res, 200, { id, removed: true, rebuilt: false });
     }
-    return sendJson(res, 200, { id, removed: true, rebuilt: true });
+    return sendJson(res, 200, { id, removed: true, rebuilt: 'pending' });
   }
 
   // ---- Masuk dengan Google -------------------------------------------------
@@ -536,6 +556,11 @@ function deckIdFromAsset(decoded) {
   }
 
   async function serveSite(req, res, relative) {
+    // Signed-in users get a build of their own decks only. The shared build
+    // stays as a fallback for hashed assets of pages that are already open.
+    const viewer = auth.enabled ? currentUser(req)?.email : null;
+    const shell = viewer ? await publisher.rootsFor(viewer) : publisher.roots;
+    const roots = viewer ? [...shell, ...publisher.roots] : shell;
     let decoded;
     try {
       decoded = decodeURIComponent(relative);
@@ -554,7 +579,7 @@ function deckIdFromAsset(decoded) {
         return true;
       }
     }
-    for (const root of publisher.roots) {
+    for (const root of roots) {
       const file = decoded ? resolveInside(root, decoded) : null;
       if (!file || file === root) continue;
       // Hashed build output never changes; everything else is revalidated.
@@ -563,8 +588,8 @@ function deckIdFromAsset(decoded) {
     }
     // Client-side routes (/s/<deck>) fall back to the app shell; a missing
     // file with an extension is a real 404.
-    if (path.extname(decoded) || publisher.roots.length === 0) return false;
-    return sendFile(req, res, path.join(publisher.roots[0], 'index.html'), { 'Cache-Control': 'no-cache' });
+    if (path.extname(decoded) || shell.length === 0) return false;
+    return sendFile(req, res, path.join(shell[0], 'index.html'), { 'Cache-Control': 'no-cache' });
   }
 
   async function handle(req, res) {
@@ -633,6 +658,41 @@ function deckIdFromAsset(decoded) {
       }
     }
 
+    if (relative === 'edit' || relative.startsWith('edit/')) {
+      const user = requireUser(req);
+      const { liveEditor } = await import('./live.mjs');
+      const { deckOwner } = await import('./deck.mjs');
+      const live = liveEditor(config, { log, publish: () => publisher.publish() });
+      const mine = [];
+      if (live.allows(user.email)) {
+        // Only decks this person owns can be edited; shared decks stay read-only.
+        const email = String(user.email).trim().toLowerCase();
+        for (const id of await listDecks(config.root, { email: user.email })) {
+          if ((await deckOwner(config.root, id)) === email) mine.push(id);
+        }
+      }
+      return live.handle(req, res, { email: user.email, relative, search: url.search, decks: mine, userOf: currentUser });
+    }
+    if (relative === 'api/themes/custom' || relative.startsWith('api/themes/custom/')) {
+      const user = requireUser(req);
+      const { listCustomThemes, saveCustomTheme, deleteCustomTheme } = await import('./themes.mjs');
+      const { readJsonBody } = await import('./edit.mjs');
+      if (relative === 'api/themes/custom' && req.method === 'GET') {
+        return sendJson(res, 200, { themes: await listCustomThemes(config.root, user.email) });
+      }
+      if (relative === 'api/themes/custom' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 201, await saveCustomTheme(config.root, user.email, { name: body.name, colors: body.colors }));
+      }
+      if (relative.startsWith('api/themes/custom/') && req.method === 'DELETE') {
+        const id = decodeURIComponent(relative.slice('api/themes/custom/'.length));
+        if (!(await deleteCustomTheme(config.root, user.email, id))) {
+          throw new UserError('Tema tidak ditemukan.', { status: 404, code: 'not_found' });
+        }
+        return sendJson(res, 200, { ok: true });
+      }
+      return sendJson(res, 405, { error: { code: 'method_not_allowed', message: 'Metode tidak didukung.' } });
+    }
     if (relative === 'api/decks') {
       if (req.method === 'POST') {
         requireUser(req);
@@ -642,9 +702,24 @@ function deckIdFromAsset(decoded) {
         // With auth on, a person only ever lists the decks they may open.
         const user = auth.enabled ? requireUser(req) : null;
         const decks = await listDecks(config.root, auth.enabled ? { email: user.email } : {});
-        return sendJson(res, 200, { decks });
+        const { deckOwner } = await import('./deck.mjs');
+        const owned = [];
+        for (const id of decks) {
+          if (!auth.enabled || (await deckOwner(config.root, id)) === String(user.email).trim().toLowerCase()) owned.push(id);
+        }
+        return sendJson(res, 200, { decks, owned });
       }
       return sendJson(res, 405, { error: { code: 'method_not_allowed', message: 'Gunakan GET atau POST.' } }, { Allow: 'GET, POST' });
+    }
+    const deckAction = /^api\/decks\/([^/]+)\/(edit|undo)$/.exec(relative);
+    if (deckAction) {
+      if (req.method !== 'POST') return sendJson(res, 405, { error: { code: 'method_not_allowed', message: 'Gunakan POST.' } }, { Allow: 'POST' });
+      const user = requireUser(req);
+      const { editDeck, undoDeck, readJsonBody } = await import('./edit.mjs');
+      const deps = { root: config.root, email: user.email, config, publish: () => publisher.publish() };
+      if (deckAction[2] === 'undo') return sendJson(res, 200, await undoDeck(config.root, { ...deps, id: deckAction[1] }));
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, await editDeck(config.root, { ...deps, id: deckAction[1], instruction: body.instruction }));
     }
     if (relative.startsWith('api/decks/')) {
       if (req.method !== 'DELETE') {

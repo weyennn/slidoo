@@ -21,6 +21,10 @@ services:
       - ./slides:/app/slides
       - ./themes:/app/themes
       - ./assets:/app/assets
+      # Per-user state that must survive a redeploy: custom themes and the
+      # undo history of chat edits. Builds are regenerated, so they stay inside.
+      - ./.slidoo/themes:/app/.slidoo/themes
+      - ./.slidoo/history:/app/.slidoo/history
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 30s

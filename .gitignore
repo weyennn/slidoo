@@ -21,3 +21,6 @@ slides/
 # Data runtime: deck pengguna, bukan kode
 slides/
 .slidoo/
+
+# Per-user custom themes, generated at runtime
+themes/custom-*.demo.tsx

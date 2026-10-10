@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Unggah dokumen — Slidoo</title>
+<title>Unggah dokumen - Slidoo</title>
 <meta name="description" content="Unggah dokumen dan dapatkan draf deck presentasi bertema UGM." />
 <link rel="preload" href="fonts/Gama-Sans-Regular.otf" as="font" type="font/otf" crossorigin />
 <link rel="preload" href="fonts/Gama-Sans-Bold.otf" as="font" type="font/otf" crossorigin />
@@ -16,7 +16,7 @@
     <span class="brand-mark" aria-hidden="true">S</span>
     <span class="brand-name">Slidoo</span>
   </div>
-  <a class="back" id="homeLink" href="./"><span aria-hidden="true">←</span> Semua deck</a>
+  <a class="back" id="homeLink" href="./">Semua deck</a>
   <span class="auth" id="authBar" hidden>
     <span class="auth-user" id="authUser"></span>
     <a class="auth-login" id="authLogin" href="api/auth/login" hidden>Masuk dengan Google</a>
@@ -103,16 +103,31 @@
             </label>
           </div>
         </fieldset>
+        <div class="theme-custom" id="themeBox">
+          <button class="ghost" id="newTheme" type="button" hidden>+ Buat tema sendiri</button>
+          <button class="ghost" id="deleteTheme" type="button" hidden>Hapus tema ini</button>
+          <div class="theme-form" id="themeForm" hidden>
+            <label for="themeName">Nama tema</label>
+            <input id="themeName" type="text" maxlength="40" placeholder="Misalnya: Batik Kampus" />
+            <div class="theme-colors">
+              <label>Utama <input id="colorAccent" type="color" value="#7a1f5c" /></label>
+              <label>Latar <input id="colorBackground" type="color" value="#fff8f0" /></label>
+              <label>Teks <input id="colorText" type="color" value="#222222" /></label>
+            </div>
+            <button class="cta" id="themeSave" type="button">Simpan tema</button>
+            <p class="field-error" id="themeError" role="alert" hidden></p>
+          </div>
+        </div>
 
         <div class="field full" id="tokenField" hidden>
           <label for="token">Kode akses</label>
-          <input id="token" name="token" type="password" autocomplete="off" aria-describedby="tokenHelp" />
+          <input id="token" name="token" autocomplete="off" aria-describedby="tokenHelp" />
           <p class="field-help" id="tokenHelp">Diberikan oleh pengelola Slidoo.</p>
         </div>
       </div>
 
       <button class="cta" id="cta" type="submit" aria-describedby="ctaHint">
-        Buat draf slide <span class="arrow" aria-hidden="true">→</span>
+        Buat draf slide
       </button>
       <p class="cta-hint" id="ctaHint">Pilih dokumen dulu untuk mulai.</p>
     </form>
@@ -134,7 +149,7 @@
       <p class="progress-status" id="progressStatus" role="status" aria-live="polite"></p>
       <ul class="warnings" id="warnings" hidden></ul>
       <div class="progress-actions">
-        <a class="cta cta-link" id="openDeck" href="#" hidden>Buka deck <span class="arrow" aria-hidden="true">→</span></a>
+        <a class="cta cta-link" id="openDeck" href="#" hidden>Buka deck</a>
         <button class="ghost" id="again" type="button" hidden>Unggah dokumen lain</button>
         <button class="ghost" id="retry" type="button" hidden>Coba lagi</button>
       </div>

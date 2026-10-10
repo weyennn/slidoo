@@ -356,9 +356,130 @@ async function start() {
   if (settings.maxTitleLength) $('title').maxLength = settings.maxTitleLength;
   if (settings.homeUrl) $('homeLink').href = settings.homeUrl;
   $('tokenField').hidden = !settings.authRequired;
+  $('token').type = settings.authRequired ? 'password' : 'text';
   updatePreview();
   updateCta();
 }
+
+// ── custom themes ───────────────────────────────────────────────────────────
+const customThemes = new Map();
+const themesRow = $('themes');
+const newThemeBtn = $('newTheme');
+const deleteThemeBtn = $('deleteTheme');
+const themeForm = $('themeForm');
+const themeError = $('themeError');
+const PREVIEW_VARS = ['--ms-bg', '--ms-title', '--ms-eyebrow', '--ms-line', '--ms-accent', '--ms-bar', '--ms-bar-height', '--ms-closing-bg', '--ms-closing-bar'];
+
+function applyPreviewColors(colors) {
+  if (!colors) {
+    for (const name of PREVIEW_VARS) preview.style.removeProperty(name);
+    return;
+  }
+  preview.style.setProperty('--ms-bg', colors.background);
+  preview.style.setProperty('--ms-title', colors.text);
+  preview.style.setProperty('--ms-eyebrow', colors.accent);
+  preview.style.setProperty('--ms-line', colors.text + '55');
+  preview.style.setProperty('--ms-accent', colors.accent);
+  preview.style.setProperty('--ms-bar', colors.accent);
+  preview.style.setProperty('--ms-bar-height', '4%');
+  preview.style.setProperty('--ms-closing-bg', colors.background);
+  preview.style.setProperty('--ms-closing-bar', colors.accent);
+}
+
+function addCustomOption(theme) {
+  THEME_NAMES[theme.id] = theme.name;
+  customThemes.set(theme.id, theme);
+  const label = document.createElement('label');
+  label.className = 'seg';
+  const input = document.createElement('input');
+  input.className = 'visually-hidden';
+  input.type = 'radio';
+  input.name = 'theme';
+  input.value = theme.id;
+  const face = document.createElement('span');
+  face.className = 'seg-face';
+  const swatch = document.createElement('i');
+  swatch.className = 'swatch';
+  swatch.setAttribute('aria-hidden', 'true');
+  swatch.style.background = 'linear-gradient(135deg, ' + theme.colors.background + ' 50%, ' + theme.colors.accent + ' 50%)';
+  face.append(swatch, document.createTextNode(theme.name));
+  label.append(input, face);
+  themesRow.append(label);
+}
+
+function selectTheme(id) {
+  const radio = themesRow.querySelector('input[value="' + id + '"]');
+  if (!radio) return;
+  radio.checked = true;
+  radio.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+async function loadCustomThemes() {
+  try {
+    const response = await fetch('api/themes/custom', { credentials: 'same-origin', cache: 'no-store' });
+    if (!response.ok) return;
+    const data = await response.json();
+    for (const theme of data.themes || []) addCustomOption(theme);
+    newThemeBtn.hidden = false;
+  } catch (_) { }
+}
+
+form.addEventListener('change', () => {
+  const id = form.elements.theme.value;
+  applyPreviewColors(customThemes.get(id)?.colors ?? null);
+  deleteThemeBtn.hidden = !customThemes.has(id);
+});
+
+newThemeBtn.addEventListener('click', () => {
+  themeForm.hidden = !themeForm.hidden;
+  themeError.hidden = true;
+});
+
+$('themeSave').addEventListener('click', async () => {
+  themeError.hidden = true;
+  const body = {
+    name: $('themeName').value,
+    colors: { accent: $('colorAccent').value, background: $('colorBackground').value, text: $('colorText').value },
+  };
+  try {
+    const response = await fetch('api/themes/custom', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error((data.error && data.error.message) || ('Gagal (HTTP ' + response.status + ').'));
+    addCustomOption(data);
+    selectTheme(data.id);
+    themeForm.hidden = true;
+    $('themeName').value = '';
+  } catch (error) {
+    themeError.textContent = error.message;
+    themeError.hidden = false;
+  }
+});
+
+deleteThemeBtn.addEventListener('click', async () => {
+  const id = form.elements.theme.value;
+  const theme = customThemes.get(id);
+  if (!theme || !confirm('Hapus tema "' + theme.name + '"?')) return;
+  try {
+    const response = await fetch('api/themes/custom/' + encodeURIComponent(id), { method: 'DELETE', credentials: 'same-origin' });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error((data.error && data.error.message) || ('Gagal (HTTP ' + response.status + ').'));
+    }
+    themesRow.querySelector('input[value="' + id + '"]').closest('label').remove();
+    customThemes.delete(id);
+    selectTheme('ugm-official');
+  } catch (error) {
+    themeError.textContent = error.message;
+    themeError.hidden = false;
+  }
+});
+
+loadCustomThemes();
 
 start();
 

@@ -88,6 +88,8 @@ export class JobRunner {
         }
       }
       outline ??= heuristicOutline(doc, { pages, title });
+      const { figureSlides } = await import('./figures.mjs');
+      outline.slides.push(...(await figureSlides(doc, { config })));
       job.pages = outline.slides.length + 2;
 
       job.stage = 'writing';
