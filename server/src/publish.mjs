@@ -46,6 +46,46 @@ export class Publisher {
     /** @type {string[]} newest first */
     this.builds = [];
     this.queue = Promise.resolve();
+    // Rebuilds asked for by the text editor are batched: autosave can fire every
+    // second, but the site only needs to be rebuilt once the typing pauses.
+    this.rebuildDelayMs = 4000;
+    this.rebuildTimer = null;
+    this.rebuildDirty = false;
+    this.rebuilding = false;
+    this.rebuildError = null;
+  }
+
+  /** Rebuild soon, once; repeated calls while waiting push the build back. */
+  requestBuild() {
+    if (this.config.mode === 'dev') return; // `open-slide dev` reloads on file changes
+    this.rebuildDirty = true;
+    clearTimeout(this.rebuildTimer);
+    this.rebuildTimer = setTimeout(() => this.#flushRebuilds(), this.rebuildDelayMs);
+    this.rebuildTimer.unref?.();
+  }
+
+  get rebuildStatus() {
+    const state = this.rebuilding ? 'building' : this.rebuildDirty ? 'waiting' : 'idle';
+    return { state, error: this.rebuildError };
+  }
+
+  async #flushRebuilds() {
+    if (this.rebuilding) return; // the running loop picks up the new request
+    this.rebuilding = true;
+    try {
+      while (this.rebuildDirty) {
+        this.rebuildDirty = false;
+        try {
+          await this.publish();
+          this.rebuildError = null;
+        } catch (error) {
+          this.rebuildError = 'Tampilan deck gagal diperbarui. Perubahan teks sudah tersimpan.';
+          this.log.error('[build] rebuild after edit failed:', error);
+        }
+      }
+    } finally {
+      this.rebuilding = false;
+    }
   }
 
   /** Directories to look a static file up in, newest build first. */
@@ -53,14 +93,17 @@ export class Publisher {
     return this.builds;
   }
 
-  /** Rebuild the site. Calls are serialised; each resolves when its build is live. */
-  publish() {
-    const run = this.queue.then(() => this.#build());
+  /**
+   * Rebuild the site. Calls are serialised; each resolves when its build is live.
+   * With `purge`, every older build is deleted as well (used when content must disappear).
+   */
+  publish({ purge = false } = {}) {
+    const run = this.queue.then(() => this.#build(purge));
     this.queue = run.catch(() => {});
     return run;
   }
 
-  async #build() {
+  async #build(purge) {
     await fs.mkdir(this.buildsDir, { recursive: true });
     const outDir = path.join(this.buildsDir, String(Date.now()));
     const started = Date.now();
@@ -73,7 +116,7 @@ export class Publisher {
     }
     this.builds.unshift(outDir);
     this.log.info(`[build] live in ${Date.now() - started} ms → ${path.relative(this.config.root, outDir)}`);
-    await this.#prune();
+    await this.#prune(purge ? 1 : KEPT_BUILDS);
   }
 
   #run(outDir) {
@@ -107,8 +150,8 @@ export class Publisher {
   }
 
   /** Delete builds from earlier runs and all but the newest few of this one. */
-  async #prune() {
-    const live = new Set(this.builds.slice(0, KEPT_BUILDS));
+  async #prune(keep = KEPT_BUILDS) {
+    const live = new Set(this.builds.slice(0, keep));
     this.builds = this.builds.filter((dir) => live.has(dir));
     for (const entry of await fs.readdir(this.buildsDir, { withFileTypes: true })) {
       const dir = path.join(this.buildsDir, entry.name);

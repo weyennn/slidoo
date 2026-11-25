@@ -5,7 +5,7 @@ import { readZipEntries } from './zip.mjs';
  * @typedef {{ kind: 'heading', level: number, text: string }
  *   | { kind: 'para', text: string }
  *   | { kind: 'bullet', text: string }} Block
- * @typedef {{ title: string, blocks: Block[] }} ExtractedDocument
+ * @typedef {{ title: string, blocks: Block[], images?: { id: number, ext: string, buffer: Buffer }[], warnings?: string[] }} ExtractedDocument
  */
 
 const BULLET_RE = /^\s*(?:[-*•‣▪◦●○–—]|\(?\d{1,2}[.)]|\(?[a-zA-Z][.)])\s+(\S.*)$/;
@@ -145,7 +145,7 @@ function stripInlineMarkdown(text) {
 }
 
 /** @returns {Block[]} */
-export function markdownToBlocks(source) {
+export function markdownToBlocks(source, { images = false } = {}) {
   /** @type {Block[]} */
   const blocks = [];
   let paragraph = [];
@@ -176,6 +176,13 @@ export function markdownToBlocks(source) {
     if (inFence) continue;
     if (!line) {
       flush();
+      continue;
+    }
+
+    const image = images && line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+    if (image) {
+      flush();
+      blocks.push({ kind: 'image', text: '', alt: clean(image[1]), ref: image[2] });
       continue;
     }
 
@@ -212,7 +219,7 @@ export function markdownToBlocks(source) {
     paragraph.push(line.replace(/^>\s?/, ''));
   }
   flush();
-  return blocks.filter((b) => b.text);
+  return blocks.filter((b) => b.text || b.kind === 'image');
 }
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
@@ -400,28 +407,35 @@ export async function extractDocument(buffer, filename) {
   else if (ext === 'txt') doc = { title: '', blocks: linesToBlocks(decodeText(buffer).split(/\r?\n/)) };
   else throw new UserError('Format file tidak didukung. Gunakan PDF, DOCX, TXT, atau MD.', { status: 415 });
 
-  const blocks = promoteTitleParagraphs(doc.blocks.filter((b) => b.text));
-  if (blocks.reduce((sum, b) => sum + b.text.length, 0) < 40) {
+  return finishDocument(doc);
+}
+
+/** Clean up parsed blocks and settle the title; shared by every parser. */
+export function finishDocument(doc) {
+  const blocks = promoteTitleParagraphs(doc.blocks.filter((b) => b.text || b.kind === 'image'));
+  const text = blocks.filter((b) => b.kind !== 'image');
+  if (text.reduce((sum, b) => sum + b.text.length, 0) < 40) {
     throw new UserError('Dokumen ini hampir kosong. Unggah dokumen yang berisi teks.');
   }
 
   let title = doc.title;
   if (!title) {
-    const first = blocks[0];
-    const topHeading = blocks.find((b) => b.kind === 'heading' && b.level === 1);
+    const first = text[0];
+    const topHeading = text.find((b) => b.kind === 'heading' && b.level === 1);
     if (first.kind === 'heading') title = first.text;
     else if (first.text.length <= 120 && !/[.!?]$/.test(first.text)) title = first.text;
     else if (topHeading) title = topHeading.text;
   }
   // The title is shown on the cover; don't repeat it as the first section.
-  const body = blocks[0].text === title ? blocks.slice(1) : blocks;
-  return { title, blocks: body.length ? body : blocks };
+  const firstIndex = blocks.indexOf(text[0]);
+  const body = text[0].text === title ? blocks.filter((_, i) => i !== firstIndex) : blocks;
+  return { ...doc, title, blocks: body.some((b) => b.kind !== 'image') ? body : blocks };
 }
 
 /** Flatten blocks back to plain text (used as model input). */
 export function blocksToText(blocks) {
   return blocks
-    .map((b) => (b.kind === 'heading' ? `\n${'#'.repeat(Math.min(b.level, 6))} ${b.text}\n` : b.kind === 'bullet' ? `- ${b.text}` : `${b.text}\n`))
+    .map((b) => (b.kind === 'image' ? `[Gambar ${b.id}${b.alt ? `: ${b.alt}` : ''}]\n` : b.kind === 'heading' ? `\n${'#'.repeat(Math.min(b.level, 6))} ${b.text}\n` : b.kind === 'bullet' ? `- ${b.text}` : `${b.text}\n`))
     .join('\n')
     .trim();
 }

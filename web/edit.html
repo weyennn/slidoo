@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Edit teks deck — Slidoo</title>
+<meta name="robots" content="noindex" />
+<link rel="preload" href="fonts/Gama-Sans-Regular.otf" as="font" type="font/otf" crossorigin />
+<link rel="preload" href="fonts/Gama-Sans-Bold.otf" as="font" type="font/otf" crossorigin />
+<link rel="stylesheet" href="upload.css" />
+<link rel="stylesheet" href="edit.css" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">S</span>
+    <span class="brand-name">Slidoo</span>
+  </div>
+  <div class="save-status" id="saveStatus" data-state="idle" role="status" aria-live="polite">
+    <i class="save-dot" aria-hidden="true"></i><span id="saveText"></span>
+  </div>
+  <a class="back" id="homeLink" href="./"><span aria-hidden="true">←</span> Semua deck</a>
+</header>
+
+<main class="edit-main">
+  <div class="edit-banner" id="banner" role="alert" hidden>
+    <p id="bannerText"></p>
+    <div class="edit-banner-actions" id="bannerActions"></div>
+  </div>
+
+  <p class="edit-fatal" id="fatal" role="alert" hidden></p>
+
+  <form class="edit-gate" id="gate" hidden>
+    <h1>Masukkan kode akses</h1>
+    <p class="sub">Kode ini sama dengan yang dipakai saat mengunggah dokumen.</p>
+    <div class="field">
+      <label for="gateToken">Kode akses</label>
+      <input id="gateToken" type="password" autocomplete="off" />
+    </div>
+    <p class="field-error" id="gateError" role="alert" hidden></p>
+    <button class="cta" type="submit">Lanjut <span class="arrow" aria-hidden="true">→</span></button>
+  </form>
+
+  <div id="editor" hidden>
+    <div class="edit-head">
+      <div>
+        <h1>Edit teks deck</h1>
+        <p class="sub">Perubahan tersimpan otomatis beberapa saat setelah kamu berhenti mengetik. Tidak perlu menekan Simpan.</p>
+      </div>
+      <div class="edit-head-actions">
+        <a class="cta cta-link" id="openDeck" href="#">Buka deck <span class="arrow" aria-hidden="true">→</span></a>
+        <button class="ghost" id="restore" type="button">Kembalikan ke versi saat dibuka</button>
+      </div>
+    </div>
+
+    <section class="edit-card" aria-labelledby="deckHeading">
+      <h2 id="deckHeading">Sampul dan tema</h2>
+      <div class="edit-grid">
+        <div class="field full">
+          <label for="deckTitle">Judul deck</label>
+          <input id="deckTitle" type="text" autocomplete="off" />
+        </div>
+        <div class="field full">
+          <label for="deckSubtitle">Subjudul <span class="optional">(opsional)</span></label>
+          <input id="deckSubtitle" type="text" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="deckTheme">Tema</label>
+          <select id="deckTheme"></select>
+        </div>
+      </div>
+    </section>
+
+    <h2 class="edit-section-title" id="slidesHeading">Slide</h2>
+    <p class="edit-note">Sampul dan halaman penutup dibuat otomatis dari judul deck.</p>
+    <ol class="slide-list" id="slides" aria-labelledby="slidesHeading"></ol>
+    <button class="ghost add-slide" id="addSlide" type="button">+ Tambah slide</button>
+  </div>
+</main>
+
+<script src="edit.js" defer></script>
+</body>
+</html>

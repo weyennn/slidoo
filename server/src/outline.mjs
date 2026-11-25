@@ -5,10 +5,10 @@ import { UserError } from './errors.mjs';
  * The deck is described as data first and rendered to TSX second. A deck is
  * a cover, the `slides` below, and a closing page.
  *
- * @typedef {'agenda' | 'section' | 'bullets' | 'cards' | 'statement'} Layout
+ * @typedef {'agenda' | 'section' | 'bullets' | 'cards' | 'statement' | 'figure'} Layout
  * @typedef {{ heading: string, body: string }} Card
  * @typedef {{ layout: Layout, eyebrow: string, title: string, bullets: string[],
- *   cards: Card[], body: string, notes: string }} Slide
+ *   cards: Card[], body: string, notes: string, image: number }} Slide
  * @typedef {{ title: string, subtitle: string, slides: Slide[] }} Outline
  */
 
@@ -27,6 +27,7 @@ export const LIMITS = {
   cardHeading: 44,
   cardBody: 170,
   body: 330,
+  caption: 140,
   notes: 1200,
 };
 
@@ -92,7 +93,7 @@ function toBullet(sentence) {
 }
 
 function emptySlide(layout) {
-  return { layout, eyebrow: '', title: '', bullets: [], cards: [], body: '', notes: '' };
+  return { layout, eyebrow: '', title: '', bullets: [], cards: [], body: '', notes: '', image: 0 };
 }
 
 /**
@@ -227,7 +228,9 @@ function sectionSlides(section, index, pages) {
  *   page count including cover and closing; null lets the document decide.
  * @returns {Outline}
  */
-export function heuristicOutline(doc, { pages, title }) {
+export function heuristicOutline(rawDoc, { pages, title }) {
+  // The rule-based outline is text only; pictures are placed by the AI outline.
+  const doc = { ...rawDoc, blocks: rawDoc.blocks.filter((b) => b.kind !== 'image') };
   let sections = toSections(doc.blocks);
   if (sections.length === 0) throw new UserError('Dokumen ini tidak punya isi yang bisa dijadikan slide.');
 
@@ -278,7 +281,8 @@ export function heuristicOutline(doc, { pages, title }) {
  * every string within its budget, and no more slides than requested.
  * @returns {Outline}
  */
-export function normalizeOutline(raw, { pages, fallbackTitle }) {
+export function normalizeOutline(raw, { pages, fallbackTitle, imageIds = new Set() }) {
+  const usedImages = new Set();
   const maxSlides = Math.max(MIN_PAGES, Math.min(MAX_PAGES, pages ?? MAX_PAGES)) - 2;
   const slides = [];
 
@@ -293,12 +297,20 @@ export function normalizeOutline(raw, { pages, fallbackTitle }) {
       .slice(0, LIMITS.cards);
     const body = clip(input.body, LIMITS.body);
 
+    // A picture is used only if the document has it, and only once.
+    const wanted = Number(input.image);
+    const image = imageIds.has(wanted) && !usedImages.has(wanted) ? wanted : 0;
+
     let layout = input.layout;
+    if (layout === 'figure' && !image) layout = body || bullets.length < 2 ? 'statement' : 'bullets';
+    if (image && layout === 'statement') layout = 'figure';
+    if (image && ['agenda', 'section', 'cards'].includes(layout)) layout = 'figure';
     if (layout === 'agenda' && (slides.some((s) => s.layout === 'agenda') || bullets.length < 2)) layout = 'bullets';
     if (layout === 'cards' && cards.length < 2) layout = 'bullets';
     if (layout === 'bullets' && bullets.length < 2) layout = body || bullets.length ? 'statement' : 'section';
     if (layout === 'statement' && !body && bullets.length === 0) layout = 'section';
-    if (!['agenda', 'section', 'bullets', 'cards', 'statement'].includes(layout)) {
+    if (image && (layout === 'statement' || layout === 'section')) layout = 'figure';
+    if (!['agenda', 'section', 'bullets', 'cards', 'statement', 'figure'].includes(layout)) {
       layout = bullets.length >= 2 ? 'bullets' : body ? 'statement' : 'section';
     }
 
@@ -310,7 +322,12 @@ export function normalizeOutline(raw, { pages, fallbackTitle }) {
     else if (layout === 'bullets') slide.bullets = bullets.slice(0, LIMITS.bullets).map((b) => clip(b, LIMITS.bullet));
     else if (layout === 'cards') slide.cards = cards;
     else if (layout === 'statement') slide.body = body || clip(bullets[0], LIMITS.body);
+    else if (layout === 'figure') slide.body = clip(body || bullets[0], LIMITS.caption);
     else slide.body = clip(body, LIMITS.subtitle);
+    if (image && (layout === 'figure' || layout === 'bullets')) {
+      slide.image = image;
+      usedImages.add(image);
+    }
     slides.push(slide);
   }
 

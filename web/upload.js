@@ -31,6 +31,8 @@ let settings = {
     { ext: 'md', label: 'MD' },
   ],
   ai: false,
+  documentReader: false,
+  retentionDays: 0,
   authRequired: false,
 };
 let online = false;
@@ -110,6 +112,21 @@ function updatePreview() {
     : 'Kerangka disusun dari judul bagian dan kalimat utama dokumen. Semua teks bisa kamu edit setelahnya.';
 }
 
+function updatePrivacyNote() {
+  const parts = [
+    settings.documentReader
+      ? 'File PDF dan DOCX dikirim ke layanan pembaca dokumen (Doclingo) untuk dibaca, termasuk gambar dan tabelnya. Salinan di layanan itu dihapus setelah selesai dibaca. Gambar yang dipakai disimpan di deck.'
+      : '',
+    settings.ai
+      ? 'Dokumenmu hanya diproses di memori server dan tidak disimpan sebagai file. Teksnya dikirim ke layanan AI untuk menyusun kerangka slide, dan deck yang disusun AI diberi catatan di bagian bawah halamannya.'
+      : 'Dokumenmu hanya diproses di memori server, tidak disimpan sebagai file, dan tidak dikirim ke layanan AI.',
+    settings.retentionDays > 0
+      ? `Deck hasil disimpan di server ini dan dihapus otomatis setelah ${settings.retentionDays} hari. Unduh atau salin dulu bila masih diperlukan.`
+      : 'Deck hasil disimpan di server ini sampai dihapus oleh pengelola.',
+  ].filter(Boolean);
+  $('privacyNote').textContent = parts.join(' ');
+}
+
 function bold(text) {
   const b = document.createElement('b');
   b.textContent = text;
@@ -184,6 +201,7 @@ function showProgressView() {
   uploadBar.hidden = false;
   $('warnings').hidden = true;
   $('openDeck').hidden = true;
+  $('editDeck').hidden = true;
   $('again').hidden = true;
   $('retry').hidden = true;
   setUploadProgress(0);
@@ -229,6 +247,8 @@ function succeed(job) {
   const open = $('openDeck');
   open.href = job.deckUrl;
   open.hidden = false;
+  $('editDeck').href = `edit?deck=${encodeURIComponent(job.deckId)}`;
+  $('editDeck').hidden = false;
   $('again').hidden = false;
   open.focus();
 }
@@ -309,7 +329,7 @@ form.addEventListener('submit', async (event) => {
 
   busy = true;
   showProgressView();
-  const params = new URLSearchParams({ theme: form.elements.theme.value, pages: $('pages').value });
+  const params = new URLSearchParams({ theme: form.elements.theme.value, pages: $('pages').value, lang: $('lang').value });
   const title = $('title').value.trim();
   if (title) params.set('title', title);
 
@@ -344,6 +364,10 @@ async function start() {
   if (settings.homeUrl) $('homeLink').href = settings.homeUrl;
   $('tokenField').hidden = !settings.authRequired;
   updatePreview();
+  if (online) updatePrivacyNote();
+  if (online && !settings.ai) {
+    $('langHelp').textContent = 'AI sedang tidak aktif, jadi slide mengikuti bahasa dokumen. Penerjemahan hanya bisa dilakukan oleh AI.';
+  }
   updateCta();
 }
 

@@ -10,10 +10,12 @@ const MAX_ENTRY_BYTES = 64 * 1024 * 1024;
 /**
  * Read selected entries from a zip archive (enough for .docx: stored and
  * deflated entries, no zip64, no encryption).
+ * `wanted` is a list of names or a predicate on the name.
  * @returns {Map<string, Buffer>} entries found, keyed by name
  */
-export function readZipEntries(buffer, wanted) {
-  const names = new Set(wanted);
+export function readZipEntries(buffer, wanted, { label = 'DOCX', maxEntries = Infinity } = {}) {
+  const matches = typeof wanted === 'function' ? wanted : ((names) => (name) => names.has(name))(new Set(wanted));
+  const limit = typeof wanted === 'function' ? maxEntries : wanted.length;
   const found = new Map();
 
   let eocd = -1;
@@ -24,12 +26,12 @@ export function readZipEntries(buffer, wanted) {
       break;
     }
   }
-  if (eocd === -1) throw new UserError('File ini bukan dokumen DOCX yang valid.');
+  if (eocd === -1) throw new UserError(`File ini bukan dokumen ${label} yang valid.`);
 
   const total = buffer.readUInt16LE(eocd + 10);
   let offset = buffer.readUInt32LE(eocd + 16);
 
-  for (let i = 0; i < total && found.size < names.size; i++) {
+  for (let i = 0; i < total && found.size < limit; i++) {
     if (offset + 46 > buffer.length || buffer.readUInt32LE(offset) !== CENTRAL_SIGNATURE) break;
     const method = buffer.readUInt16LE(offset + 10);
     const compressedSize = buffer.readUInt32LE(offset + 20);
@@ -40,9 +42,9 @@ export function readZipEntries(buffer, wanted) {
     const name = buffer.toString('utf8', offset + 46, offset + 46 + nameLength);
     offset += 46 + nameLength + extraLength + commentLength;
 
-    if (!names.has(name)) continue;
+    if (!matches(name)) continue;
     if (localOffset + 30 > buffer.length || buffer.readUInt32LE(localOffset) !== LOCAL_SIGNATURE) {
-      throw new UserError('File DOCX rusak dan tidak bisa dibaca.');
+      throw new UserError(`File ${label} rusak dan tidak bisa dibaca.`);
     }
     const dataStart =
       localOffset + 30 + buffer.readUInt16LE(localOffset + 26) + buffer.readUInt16LE(localOffset + 28);
@@ -53,10 +55,10 @@ export function readZipEntries(buffer, wanted) {
       try {
         found.set(name, inflateRawSync(data, { maxOutputLength: MAX_ENTRY_BYTES }));
       } catch {
-        throw new UserError('File DOCX rusak atau terlalu besar untuk dibaca.');
+        throw new UserError(`File ${label} rusak atau terlalu besar untuk dibaca.`);
       }
     } else {
-      throw new UserError('File DOCX memakai kompresi yang tidak didukung.');
+      throw new UserError(`File ${label} memakai kompresi yang tidak didukung.`);
     }
   }
   return found;

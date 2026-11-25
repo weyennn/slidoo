@@ -77,6 +77,16 @@
           </select>
         </div>
 
+        <div class="field full">
+          <label for="lang">Bahasa slide</label>
+          <select id="lang" name="lang">
+            <option value="id" selected>Indonesia</option>
+            <option value="auto">Sama dengan dokumen</option>
+            <option value="en">English</option>
+          </select>
+          <p class="field-help" id="langHelp">Dokumen berbahasa lain diterjemahkan oleh AI ke bahasa yang dipilih.</p>
+        </div>
+
         <fieldset class="field full">
           <legend>Tema</legend>
           <div class="segmented" id="themes">
@@ -106,6 +116,7 @@
         Buat draf slide <span class="arrow" aria-hidden="true">→</span>
       </button>
       <p class="cta-hint" id="ctaHint">Pilih dokumen dulu untuk mulai.</p>
+      <p class="privacy-note" id="privacyNote"></p>
     </form>
 
     <!-- shown while a deck is being made, and when it is ready or has failed -->
@@ -126,6 +137,7 @@
       <ul class="warnings" id="warnings" hidden></ul>
       <div class="progress-actions">
         <a class="cta cta-link" id="openDeck" href="#" hidden>Buka deck <span class="arrow" aria-hidden="true">→</span></a>
+        <a class="ghost cta-link" id="editDeck" href="#" hidden>Edit teks</a>
         <button class="ghost" id="again" type="button" hidden>Unggah dokumen lain</button>
         <button class="ghost" id="retry" type="button" hidden>Coba lagi</button>
       </div>

@@ -3,7 +3,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { aiOutline, describeAiError } from './ai.mjs';
 import { removeDeck, writeDeck } from './deck.mjs';
 import { UserError } from './errors.mjs';
-import { extractDocument } from './extract.mjs';
+import { DOCLINGO_FORMATS, extractWithDocling } from './docling.mjs';
+import { blocksToText, extensionOf, extractDocument } from './extract.mjs';
+import { DEFAULT_LANGUAGE, detectLanguage, outputLanguage } from './language.mjs';
 import { heuristicOutline } from './outline.mjs';
 
 const JOB_TTL_MS = 60 * 60 * 1000;
@@ -39,7 +41,7 @@ export class JobRunner {
   }
 
   /** Queue a job; returns its id straight away. */
-  submit({ buffer, filename, themeId, pages, title }) {
+  submit({ buffer, filename, themeId, pages, title, lang = DEFAULT_LANGUAGE }) {
     const job = {
       id: randomBytes(16).toString('hex'),
       status: 'queued',
@@ -55,25 +57,36 @@ export class JobRunner {
     this.jobs.set(job.id, job);
     this.pending += 1;
     this.queue = this.queue
-      .then(() => this.#run(job, { buffer, filename, themeId, pages, title }))
+      .then(() => this.#run(job, { buffer, filename, themeId, pages, title, lang }))
       .finally(() => {
         this.pending -= 1;
       });
     return job.id;
   }
 
-  async #run(job, { buffer, filename, themeId, pages, title }) {
+  async #run(job, { buffer, filename, themeId, pages, title, lang }) {
     const { config } = this;
     job.status = 'running';
     try {
       job.stage = 'extracting';
-      const doc = await extractDocument(buffer, filename);
+      let doc;
+      if (config.docling.enabled && DOCLINGO_FORMATS.has(extensionOf(filename))) {
+        try {
+          doc = await extractWithDocling(buffer, filename, config.docling, this.log);
+          job.warnings.push(...(doc.warnings ?? []));
+        } catch (error) {
+          if (!(error instanceof UserError) || !error.code?.startsWith('docling_')) throw error;
+          this.log.warn(`[job ${job.id}] Doclingo failed (${error.code}): ${error.message}`);
+          job.warnings.push(`${error.message} Dokumen dibaca dengan pembaca bawaan, jadi gambar dan tabel tidak ikut.`);
+        }
+      }
+      doc ??= await extractDocument(buffer, filename);
 
       job.stage = 'outlining';
       let outline;
       if (config.ai.enabled) {
         try {
-          const result = await aiOutline(doc, { pages, title, filename, config });
+          const result = await aiOutline(doc, { pages, title, filename, config, lang });
           outline = result.outline;
           job.usedAi = true;
           if (result.truncated) {
@@ -88,10 +101,17 @@ export class JobRunner {
         }
       }
       outline ??= heuristicOutline(doc, { pages, title });
+      const docLanguage = detectLanguage(blocksToText(doc.blocks));
+      const language = outputLanguage(lang, docLanguage, job.usedAi);
+      if (!job.usedAi && lang !== 'auto' && lang !== docLanguage) {
+        job.warnings.push(
+          `Slide tetap berbahasa ${docLanguage === 'en' ? 'Inggris' : 'Indonesia'} seperti dokumennya, karena penerjemahan hanya bisa dilakukan oleh AI.`,
+        );
+      }
       job.pages = outline.slides.length + 2;
 
       job.stage = 'writing';
-      job.deckId = await writeDeck(config.root, outline, { themeId, source: filename });
+      job.deckId = await writeDeck(config.root, outline, { themeId, source: filename, aiNote: job.usedAi, language, images: doc.images });
 
       job.stage = 'building';
       if (config.mode === 'dev') {

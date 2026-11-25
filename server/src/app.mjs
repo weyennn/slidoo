@@ -4,11 +4,14 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { FORMATS, MAX_PAGES, MIN_PAGES, PAGE_OPTIONS, THEMES } from './config.mjs';
+import { deckAssetPath, describeDeck, loadDeck, saveDeck } from './edit.mjs';
 import { UserError } from './errors.mjs';
 import { extensionOf } from './extract.mjs';
 import { JobRunner } from './jobs.mjs';
+import { DEFAULT_LANGUAGE, LANGUAGES } from './language.mjs';
 import { LIMITS } from './outline.mjs';
 import { Publisher } from './publish.mjs';
+import { RetentionSweeper } from './retention.mjs';
 
 const CONTENT_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -35,8 +38,17 @@ const CONTENT_TYPES = {
 };
 
 // The upload page loads only its own script, stylesheet and fonts.
-const UPLOAD_CSP = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
-const UPLOAD_FILES = { upload: 'upload.html', 'upload.css': 'upload.css', 'upload.js': 'upload.js' };
+const UPLOAD_CSP = "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const UPLOAD_FILES = {
+  upload: 'upload.html',
+  'upload.css': 'upload.css',
+  'upload.js': 'upload.js',
+  edit: 'edit.html',
+  'edit.css': 'edit.css',
+  'edit.js': 'edit.js',
+};
+const EDIT_BODY_LIMIT = 300 * 1024;
+const EDIT_ROUTE_RE = /^api\/decks\/([^/]+)\/(outline|assets\/[^/]+)$/;
 
 function sendJson(res, status, body, headers = {}) {
   const payload = JSON.stringify(body);
@@ -121,6 +133,7 @@ function tokensMatch(given, expected) {
 export function createApp(config, log = console) {
   const publisher = new Publisher(config, log);
   const jobs = new JobRunner(config, publisher, log);
+  const retention = new RetentionSweeper(config, publisher, log);
   const webDir = path.join(config.root, 'web');
   const fontsDir = path.join(config.root, 'assets', 'fonts');
   /** @type {Map<string, number[]>} upload times per client */
@@ -153,23 +166,66 @@ export function createApp(config, log = console) {
       maxUploadBytes: config.maxUploadBytes,
       formats: FORMATS,
       themes: THEMES,
+      languages: LANGUAGES,
+      defaultLanguage: DEFAULT_LANGUAGE,
       pageOptions: PAGE_OPTIONS,
       minPages: MIN_PAGES,
       maxPages: MAX_PAGES,
       maxTitleLength: LIMITS.deckTitle,
+      limits: LIMITS,
       ai: config.ai.enabled,
+      retentionDays: config.retentionDays,
+      documentReader: config.docling.enabled,
       authRequired: Boolean(config.uploadToken),
       homeUrl: config.appUrl,
     };
   }
 
-  async function createDeck(req, res, url) {
-    if (config.uploadToken) {
-      const given = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '';
-      if (!tokensMatch(given, config.uploadToken)) {
-        throw new UserError('Kode akses salah atau belum diisi.', { status: 401, code: 'unauthorized' });
-      }
+  /** Uploading and editing share one gate: the access code, when one is set. */
+  function requireAccess(req) {
+    if (!config.uploadToken) return;
+    const given = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '';
+    if (!tokensMatch(given, config.uploadToken)) {
+      throw new UserError('Kode akses salah atau belum diisi.', { status: 401, code: 'unauthorized' });
     }
+  }
+
+  async function editDeck(req, res, [, id, target]) {
+    requireAccess(req);
+    if (target === 'outline' && req.method === 'PUT') {
+      let body;
+      try {
+        body = JSON.parse((await readBody(req, EDIT_BODY_LIMIT)).toString('utf8'));
+      } catch (error) {
+        if (error instanceof UserError) throw error;
+        throw new UserError('Isi perubahan tidak valid.', { code: 'bad_json' });
+      }
+      if (!body || typeof body !== 'object' || !Number.isInteger(body.rev) || typeof body.outline !== 'object') {
+        throw new UserError('Isi perubahan tidak valid.', { code: 'bad_json' });
+      }
+      const saved = await saveDeck(config.root, id, {
+        outline: body.outline,
+        themeId: body.themeId,
+        rev: body.rev,
+        force: body.force === true,
+      });
+      publisher.requestBuild();
+      return sendJson(res, 200, { ...saved, build: publisher.rebuildStatus });
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return sendJson(res, 405, { error: { code: 'method_not_allowed', message: 'Metode tidak didukung.' } }, { Allow: target === 'outline' ? 'GET, PUT' : 'GET' });
+    }
+    if (target === 'outline') {
+      return sendJson(res, 200, { ...describeDeck(id, await loadDeck(config.root, id)), build: publisher.rebuildStatus });
+    }
+    await loadDeck(config.root, id); // only Slidoo's own decks expose pictures
+    const file = deckAssetPath(config.root, id, target.slice('assets/'.length));
+    if (file && (await sendFile(req, res, file, { 'Cache-Control': 'private, max-age=300' }))) return;
+    throw new UserError('Gambar tidak ditemukan.', { status: 404, code: 'not_found' });
+  }
+
+  async function createDeck(req, res, url) {
+    requireAccess(req);
 
     // Requiring a custom header keeps other sites from posting here: a
     // cross-origin request with it needs a CORS preflight, which is never granted.
@@ -202,6 +258,9 @@ export function createApp(config, log = console) {
       }
     }
 
+    const lang = url.searchParams.get('lang') ?? DEFAULT_LANGUAGE;
+    if (!LANGUAGES.some((l) => l.id === lang)) throw new UserError('Bahasa slide tidak dikenal.', { code: 'bad_lang' });
+
     const title = (url.searchParams.get('title') ?? '').replace(/\s+/g, ' ').trim();
     if (title.length > LIMITS.deckTitle) {
       throw new UserError(`Judul maksimal ${LIMITS.deckTitle} karakter.`, { code: 'bad_title' });
@@ -218,7 +277,7 @@ export function createApp(config, log = console) {
     const buffer = await readBody(req, config.maxUploadBytes);
     if (buffer.length === 0) throw new UserError('File kosong.', { code: 'empty_file' });
 
-    const jobId = jobs.submit({ buffer, filename, themeId, pages, title });
+    const jobId = jobs.submit({ buffer, filename, themeId, pages, title, lang });
     sendJson(res, 202, { jobId });
   }
 
@@ -259,6 +318,9 @@ export function createApp(config, log = console) {
     if (base !== '/' && `${url.pathname}/`.startsWith(base)) relative = url.pathname.slice(base.length);
     const isRead = req.method === 'GET' || req.method === 'HEAD';
 
+    const editRoute = EDIT_ROUTE_RE.exec(relative);
+    if (editRoute) return editDeck(req, res, editRoute);
+
     if (relative === 'api/decks') {
       if (req.method !== 'POST') return sendJson(res, 405, { error: { code: 'method_not_allowed', message: 'Gunakan POST.' } }, { Allow: 'POST' });
       return createDeck(req, res, url);
@@ -267,6 +329,7 @@ export function createApp(config, log = console) {
       return sendJson(res, 405, { error: { code: 'method_not_allowed', message: 'Metode tidak didukung.' } }, { Allow: 'GET, HEAD' });
     }
     if (relative === 'api/config') return sendJson(res, 200, publicConfig());
+    if (relative === 'api/publish-status') return sendJson(res, 200, publisher.rebuildStatus);
     if (relative.startsWith('api/jobs/')) {
       const job = jobs.get(relative.slice('api/jobs/'.length));
       if (!job) throw new UserError('Pekerjaan tidak ditemukan. Unggah ulang dokumennya.', { status: 404, code: 'not_found' });
@@ -274,8 +337,8 @@ export function createApp(config, log = console) {
     }
     if (relative.startsWith('api/')) throw new UserError('Alamat API tidak dikenal.', { status: 404, code: 'not_found' });
 
-    if (relative === 'upload/') {
-      res.writeHead(308, { Location: `${base}upload` });
+    if (relative === 'upload/' || relative === 'edit/') {
+      res.writeHead(308, { Location: `${base}${relative.slice(0, -1)}` });
       return res.end();
     }
     if (Object.hasOwn(UPLOAD_FILES, relative)) {
@@ -319,9 +382,11 @@ export function createApp(config, log = console) {
     server,
     jobs,
     publisher,
+    retention,
     /** Build the site once so there is something to serve (production only). */
     async prepare() {
       if (config.mode !== 'dev') await publisher.publish();
+      retention.start();
     },
   };
 }

@@ -18,6 +18,30 @@ function positiveNumber(value, fallback) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+/** Whole days; 0 turns the feature off. Unset or invalid falls back. */
+function days(value, fallback) {
+  if (value === undefined || value === '') return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function doclingConfig(env) {
+  const apiKey = (env.DOCLINGO_AGENT_KEY || '').trim();
+  const raw = (env.DOCLINGO_BASE_URL || 'https://dts-lab.web.id/doclingo/').trim();
+  const url = new URL(raw);
+  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
+    throw new Error('DOCLINGO_BASE_URL harus memakai https (http hanya untuk localhost).');
+  }
+  return {
+    enabled: Boolean(apiKey),
+    baseUrl: url.toString().replace(/\/*$/, '/'),
+    apiKey,
+    timeoutMs: Math.round(positiveNumber(env.SLIDOO_DOCLING_TIMEOUT_SEC, 600) * 1000),
+    maxImages: Math.round(positiveNumber(env.SLIDOO_MAX_IMAGES, 24)),
+  };
+}
+
 export function loadConfig(env = process.env) {
   const mode = env.SLIDOO_MODE === 'dev' ? 'dev' : 'prod';
   const base = normalizeBase(env.OPEN_SLIDE_BASE);
@@ -37,6 +61,11 @@ export function loadConfig(env = process.env) {
     uploadToken: env.SLIDOO_UPLOAD_TOKEN || '',
     rateLimitPerHour: positiveNumber(env.SLIDOO_RATE_LIMIT_PER_HOUR, 20),
     maxQueuedJobs: positiveNumber(env.SLIDOO_MAX_QUEUE, 8),
+    // Generated decks are deleted after this many days (prod default 30; 0 = keep forever).
+    retentionDays: days(env.SLIDOO_RETENTION_DAYS, mode === 'dev' ? 0 : 30),
+    // Doclingo (own conversion service) reads PDF/DOCX: tables, scans and pictures.
+    // Off unless an agent key is set; the key comes from the environment only.
+    docling: doclingConfig(env),
     trustProxy: env.SLIDOO_TRUST_PROXY === '1',
     ai: {
       enabled: aiSetting === 'on' || (aiSetting !== 'off' && hasCredentials),
