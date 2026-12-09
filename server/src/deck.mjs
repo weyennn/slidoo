@@ -430,7 +430,7 @@ ${inner}${body}
   } else if (slide.layout === 'figure') {
     const caption = slide.body ? `\n    <Caption>${jsxText(slide.body)}</Caption>` : '';
     const height = slide.body ? 520 : 590;
-    body = `    <Figure src={image${slide.image}} alt=${JSON.stringify(slide.title)} height={${height}} />${caption}`;
+    body = `    <Figure src={image${slide.image}} alt=${JSON.stringify(slide.body ? `${slide.title}. ${slide.body}` : slide.title)} height={${height}} />${caption}`;
   } else {
     const bullets = slide.bullets.map((text) => `      <Bullet>${jsxText(text)}</Bullet>`).join('\n');
     body = `    <BulletList>\n${bullets}\n    </BulletList>`;

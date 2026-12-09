@@ -245,3 +245,10 @@ test('system prompt carries the structure, picture and self-check rules', () => 
   assert.match(SYSTEM_PROMPT, /Before you answer, check that: every limit is respected/);
   assert.doesNotMatch(SYSTEM_PROMPT, /\$\{|undefined/);
 });
+
+test('system prompt adds the researched storyline, qualifier and notes rules', () => {
+  assert.match(SYSTEM_PROMPT, /situation, the problem or complication, the question it raises, and the answer/);
+  assert.match(SYSTEM_PROMPT, /keep the qualifiers the document attaches to a claim/);
+  assert.match(SYSTEM_PROMPT, /talking points, not a script/);
+  assert.match(userPrompt({ text: 'Isi', filename: 'a.pdf', pages: 8, title: '', truncated: false, lang: 'id', style: 'teaching' }), /learning objectives/);
+});
