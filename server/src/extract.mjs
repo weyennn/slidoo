@@ -248,8 +248,20 @@ function docxHeadingStyles(stylesXml) {
   return levels;
 }
 
+const MAX_IMAGES = 8;
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+
+/** Real picture formats only, checked by their first bytes. SVG and EMF are dropped. */
+function pictureKind(data) {
+  if (!data || data.length < 4) return null;
+  if (data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) return 'png';
+  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'jpg';
+  if (data.toString('latin1', 0, 4) === 'GIF8') return 'gif';
+  return null;
+}
+
 function docxToDocument(buffer) {
-  const entries = readZipEntries(buffer, ['word/document.xml', 'word/styles.xml', 'docProps/core.xml']);
+  const entries = readZipEntries(buffer, ['word/document.xml', 'word/styles.xml', 'docProps/core.xml', 'word/_rels/document.xml.rels']);
   const documentXml = entries.get('word/document.xml')?.toString('utf8');
   if (!documentXml) throw new UserError('File ini bukan dokumen DOCX yang valid.');
 
@@ -260,8 +272,11 @@ function docxToDocument(buffer) {
   const blocks = [];
   let title = coreTitle ? clean(decodeXml(coreTitle)) : '';
 
+  const imageRefs = [];
   for (const match of documentXml.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
     const body = match[1];
+    for (const embed of body.matchAll(/<a:blip\b[^>]*\br:embed="([^"]+)"/g)) imageRefs.push({ rid: embed[1], afterBlock: blocks.length });
+    for (const legacy of body.matchAll(/<v:imagedata\b[^>]*\br:id="([^"]+)"/g)) imageRefs.push({ rid: legacy[1], afterBlock: blocks.length });
     const text = clean(
       decodeXml(
         body
@@ -296,7 +311,29 @@ function docxToDocument(buffer) {
       blocks.push({ kind: 'para', text });
     }
   }
-  return { title, blocks };
+  // Pictures: PNG, JPEG and GIF only, a few per document, each kept small.
+  const relXml = entries.get('word/_rels/document.xml.rels')?.toString('utf8') ?? '';
+  const relTarget = new Map(
+    [...relXml.matchAll(/<Relationship\b[^>]*>/g)].map((m) => [m[0].match(/\bId="([^"]+)"/)?.[1], m[0].match(/\bTarget="([^"]+)"/)?.[1]]),
+  );
+  const picked = [];
+  const seen = new Set();
+  for (const ref of imageRefs) {
+    const target = relTarget.get(ref.rid);
+    if (!target || !/^media\//.test(target) || seen.has(target)) continue;
+    seen.add(target);
+    picked.push({ ref, file: 'word/' + target });
+    if (picked.length >= MAX_IMAGES) break;
+  }
+  const media = picked.length ? readZipEntries(buffer, picked.map((p) => p.file)) : new Map();
+  const images = [];
+  for (const { ref, file } of picked) {
+    const data = media.get(file);
+    const ext = pictureKind(data);
+    if (!ext || data.length > MAX_IMAGE_BYTES) continue;
+    images.push({ afterBlock: ref.afterBlock, ext, name: `gambar-${images.length + 1}.${ext}`, data });
+  }
+  return { title, blocks, images };
 }
 
 async function pdfToDocument(buffer) {
@@ -340,7 +377,26 @@ async function pdfToDocument(buffer) {
       'PDF ini tidak punya teks yang bisa dibaca (kemungkinan hasil pindai). Unggah versi yang teksnya bisa disalin.',
     );
   }
-  return { title: '', blocks };
+  // Pictures come from the PDF itself, placed at the start of their page in the text.
+  const { extractPdfImages } = await import('./pdfimages.mjs');
+  const pageStarts = [];
+  let chars = 0;
+  for (const lines of pageLines) {
+    pageStarts.push(chars);
+    chars += lines.join(' ').length;
+  }
+  const blockAtPage = (page) => {
+    const offset = pageStarts[Math.min(Math.max(page - 1, 0), pageStarts.length - 1)] ?? 0;
+    let total = 0;
+    for (let i = 0; i < blocks.length; i++) {
+      if (total >= offset) return i;
+      total += blocks[i].text.length;
+    }
+    return blocks.length;
+  };
+  const found = await extractPdfImages(buffer).catch(() => []);
+  const images = found.map((image, index) => ({ ...image, name: `gambar-${index + 1}.png`, afterBlock: blockAtPage(image.page) }));
+  return { title: '', blocks, images };
 }
 
 function decodeText(buffer) {
@@ -410,6 +466,30 @@ export async function extractDocument(buffer, filename) {
   return finishDocument(doc);
 }
 
+/**
+ * Pictures read straight from a PDF or DOCX carry raw bytes and a position but
+ * no marker in the text. Give each an id and a "[Gambar n]" marker block at its
+ * position, the same shape the Doclingo reader produces, so the outline can
+ * place them.
+ */
+function adoptNativeImages(doc) {
+  const images = doc.images ?? [];
+  const native = images.filter((image) => image.data && image.id == null).sort((a, b) => a.afterBlock - b.afterBlock);
+  if (!native.length) return doc;
+  let nextId = Math.max(0, ...images.map((image) => image.id ?? 0)) + 1;
+  const blocks = [...doc.blocks];
+  const adopted = native.map((image) => ({ image, id: nextId++ }));
+  for (const { image, id } of [...adopted].reverse()) {
+    blocks.splice(Math.min(image.afterBlock, blocks.length), 0, { kind: 'image', text: '', alt: '', id });
+  }
+  const byImage = new Map(adopted.map(({ image, id }) => [image, id]));
+  return {
+    ...doc,
+    blocks,
+    images: images.map((image) => (byImage.has(image) ? { ...image, id: byImage.get(image), buffer: image.data } : image)),
+  };
+}
+
 /** Clean up parsed blocks and settle the title; shared by every parser. */
 export function finishDocument(doc) {
   const blocks = promoteTitleParagraphs(doc.blocks.filter((b) => b.text || b.kind === 'image'));
@@ -428,8 +508,17 @@ export function finishDocument(doc) {
   }
   // The title is shown on the cover; don't repeat it as the first section.
   const firstIndex = blocks.indexOf(text[0]);
-  const body = text[0].text === title ? blocks.filter((_, i) => i !== firstIndex) : blocks;
-  return { ...doc, title, blocks: body.some((b) => b.kind !== 'image') ? body : blocks };
+  const dropped = text[0].text === title;
+  const body = dropped ? blocks.filter((_, i) => i !== firstIndex) : blocks;
+  const finalBlocks = body.some((b) => b.kind !== 'image') ? body : blocks;
+  // Dropping the title block moves every later picture position up by one.
+  const shift = finalBlocks === body && dropped ? 1 : 0;
+  const images = (doc.images ?? []).map((image) =>
+    image.afterBlock == null
+      ? image
+      : { ...image, afterBlock: Math.max(0, Math.min(image.afterBlock - (image.afterBlock > firstIndex ? shift : 0), finalBlocks.length)) },
+  );
+  return adoptNativeImages({ ...doc, title, blocks: finalBlocks, images });
 }
 
 /** Flatten blocks back to plain text (used as model input). */

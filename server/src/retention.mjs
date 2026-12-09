@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ORIGIN_MARKER } from './deck.mjs';
-import { withDeckLock } from './edit.mjs';
+import { withDeckLock } from './outline-edit.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SWEEP_EVERY_MS = 6 * 60 * 60 * 1000;

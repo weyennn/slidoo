@@ -447,3 +447,27 @@ a.ghost { text-decoration: none; }
   * { transition: none !important; animation: none !important; }
   .steps li.active::before { border-top-color: var(--navy); border-style: dotted; }
 }
+
+/* Google sign-in in the topbar. The upload flow is behind it when the server
+   has auth configured, so it stays a quiet, secondary element. */
+.auth { display: inline-flex; align-items: center; gap: 12px; margin-left: auto; }
+.auth-user { font-size: 13px; opacity: .75; max-width: 22ch; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.auth-login, .auth-logout {
+  font: 700 13px/1 'Gama Sans', Arial, sans-serif; padding: 9px 16px; border-radius: 999px;
+  border: 1px solid rgba(1, 65, 107, .25); background: #fff; color: #01416b;
+  text-decoration: none; cursor: pointer;
+}
+.auth-login:hover, .auth-logout:hover { background: #f2f6fa; border-color: #01416b; }
+#loginNeeded { border-color: #fdd402; }
+
+/* custom themes */
+.theme-custom { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.theme-custom button { min-height: 40px; padding: 8px 14px; font-size: 14px; }
+.theme-form { flex-basis: 100%; display: grid; gap: 8px; padding: 14px; border: 1px solid var(--hairline); border-radius: 12px; background: var(--panel); }
+.theme-form label { font-size: 14px; font-weight: 700; }
+.theme-form input[type='text'] { height: 40px; padding: 0 12px; border: 1px solid #9fb3c6; border-radius: 10px; font: inherit; }
+.theme-colors { display: flex; gap: 14px; flex-wrap: wrap; }
+.theme-colors label { display: flex; align-items: center; gap: 8px; font-weight: 400; }
+.theme-colors input[type='color'] { width: 40px; height: 32px; border: none; background: none; padding: 0; }
+.theme-form .cta { margin-top: 4px; }

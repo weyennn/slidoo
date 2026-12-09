@@ -3,6 +3,14 @@
 
 const $ = (id) => document.getElementById(id);
 
+// Pesan dari callback OAuth, dibuang dari URL supaya tidak tampil lagi saat reload.
+const SEMULA = new URLSearchParams(location.search).get('masuk_gagal');
+if (SEMULA) {
+  const bersih = new URLSearchParams(location.search);
+  bersih.delete('masuk_gagal');
+  history.replaceState(null, '', location.pathname + (bersih.toString() ? `?${bersih}` : ''));
+}
+
 const form = $('form');
 const dropzone = $('dropzone');
 const fileInput = $('fileInput');
@@ -38,6 +46,10 @@ let settings = {
 let online = false;
 let selectedFile = null;
 let busy = false;
+// Auth state from /api/auth/me: when the server has Google login on and nobody
+// is signed in, uploading is blocked before any file is chosen.
+let authEnabled = false;
+let signedIn = false;
 
 function formatSize(bytes) {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} MB`;
@@ -76,9 +88,10 @@ function showFileError(message) {
 }
 
 function updateCta() {
-  const ready = online && Boolean(selectedFile);
+  const ready = online && Boolean(selectedFile) && (!authEnabled || signedIn);
   cta.setAttribute('aria-disabled', String(!ready));
   if (!online) ctaHint.textContent = 'Server belum terhubung.';
+  else if (authEnabled && !signedIn) ctaHint.textContent = 'Masuk dengan akun Google UGM dulu.';
   else if (!selectedFile) ctaHint.textContent = 'Pilih dokumen dulu untuk mulai.';
   else ctaHint.textContent = settings.ai ? 'Biasanya selesai dalam satu menit.' : 'Biasanya selesai dalam beberapa detik.';
 }
@@ -247,7 +260,7 @@ function succeed(job) {
   const open = $('openDeck');
   open.href = job.deckUrl;
   open.hidden = false;
-  $('editDeck').href = `edit?deck=${encodeURIComponent(job.deckId)}`;
+  $('editDeck').href = `sunting-teks?deck=${encodeURIComponent(job.deckId)}`;
   $('editDeck').hidden = false;
   $('again').hidden = false;
   open.focus();
@@ -379,6 +392,7 @@ async function start() {
     if ($('brandLink')) $('brandLink').href = settings.homeUrl;
   }
   $('tokenField').hidden = !settings.authRequired;
+  $('token').type = settings.authRequired ? 'password' : 'text';
   if (settings.authRequired && !$('token').value) {
     try {
       const saved = sessionStorage.getItem('slidoo-token');
@@ -395,4 +409,165 @@ async function start() {
   updateCta();
 }
 
+// ── custom themes ───────────────────────────────────────────────────────────
+const customThemes = new Map();
+const themesRow = $('themes');
+const newThemeBtn = $('newTheme');
+const deleteThemeBtn = $('deleteTheme');
+const themeForm = $('themeForm');
+const themeError = $('themeError');
+const PREVIEW_VARS = ['--ms-bg', '--ms-title', '--ms-eyebrow', '--ms-line', '--ms-accent', '--ms-bar', '--ms-bar-height', '--ms-closing-bg', '--ms-closing-bar'];
+
+function applyPreviewColors(colors) {
+  if (!colors) {
+    for (const name of PREVIEW_VARS) preview.style.removeProperty(name);
+    return;
+  }
+  preview.style.setProperty('--ms-bg', colors.background);
+  preview.style.setProperty('--ms-title', colors.text);
+  preview.style.setProperty('--ms-eyebrow', colors.accent);
+  preview.style.setProperty('--ms-line', colors.text + '55');
+  preview.style.setProperty('--ms-accent', colors.accent);
+  preview.style.setProperty('--ms-bar', colors.accent);
+  preview.style.setProperty('--ms-bar-height', '4%');
+  preview.style.setProperty('--ms-closing-bg', colors.background);
+  preview.style.setProperty('--ms-closing-bar', colors.accent);
+}
+
+function addCustomOption(theme) {
+  THEME_NAMES[theme.id] = theme.name;
+  customThemes.set(theme.id, theme);
+  const label = document.createElement('label');
+  label.className = 'seg';
+  const input = document.createElement('input');
+  input.className = 'visually-hidden';
+  input.type = 'radio';
+  input.name = 'theme';
+  input.value = theme.id;
+  const face = document.createElement('span');
+  face.className = 'seg-face';
+  const swatch = document.createElement('i');
+  swatch.className = 'swatch';
+  swatch.setAttribute('aria-hidden', 'true');
+  swatch.style.background = 'linear-gradient(135deg, ' + theme.colors.background + ' 50%, ' + theme.colors.accent + ' 50%)';
+  face.append(swatch, document.createTextNode(theme.name));
+  label.append(input, face);
+  themesRow.append(label);
+}
+
+function selectTheme(id) {
+  const radio = themesRow.querySelector('input[value="' + id + '"]');
+  if (!radio) return;
+  radio.checked = true;
+  radio.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+async function loadCustomThemes() {
+  try {
+    const response = await fetch('api/themes/custom', { credentials: 'same-origin', cache: 'no-store' });
+    if (!response.ok) return;
+    const data = await response.json();
+    for (const theme of data.themes || []) addCustomOption(theme);
+    newThemeBtn.hidden = false;
+  } catch (_) { }
+}
+
+form.addEventListener('change', () => {
+  const id = form.elements.theme.value;
+  applyPreviewColors(customThemes.get(id)?.colors ?? null);
+  deleteThemeBtn.hidden = !customThemes.has(id);
+});
+
+newThemeBtn.addEventListener('click', () => {
+  themeForm.hidden = !themeForm.hidden;
+  themeError.hidden = true;
+});
+
+$('themeSave').addEventListener('click', async () => {
+  themeError.hidden = true;
+  const body = {
+    name: $('themeName').value,
+    colors: { accent: $('colorAccent').value, background: $('colorBackground').value, text: $('colorText').value },
+  };
+  try {
+    const response = await fetch('api/themes/custom', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error((data.error && data.error.message) || ('Gagal (HTTP ' + response.status + ').'));
+    addCustomOption(data);
+    selectTheme(data.id);
+    themeForm.hidden = true;
+    $('themeName').value = '';
+  } catch (error) {
+    themeError.textContent = error.message;
+    themeError.hidden = false;
+  }
+});
+
+deleteThemeBtn.addEventListener('click', async () => {
+  const id = form.elements.theme.value;
+  const theme = customThemes.get(id);
+  if (!theme || !confirm('Hapus tema "' + theme.name + '"?')) return;
+  try {
+    const response = await fetch('api/themes/custom/' + encodeURIComponent(id), { method: 'DELETE', credentials: 'same-origin' });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error((data.error && data.error.message) || ('Gagal (HTTP ' + response.status + ').'));
+    }
+    themesRow.querySelector('input[value="' + id + '"]').closest('label').remove();
+    customThemes.delete(id);
+    selectTheme('ugm-official');
+  } catch (error) {
+    themeError.textContent = error.message;
+    themeError.hidden = false;
+  }
+});
+
+loadCustomThemes();
+
 start();
+
+
+// ── Masuk dengan Google ────────────────────────────────────────────────────
+// Server hanya mengaktifkan ini bila kredensialnya lengkap; kalau tidak, tombol
+// disembunyikan dan halaman berperilaku seperti sebelumnya.
+async function muatAuth() {
+  const bar = $('authBar');
+  const tombolMasuk = $('authLogin');
+  const tombolKeluar = $('authLogout');
+  const label = $('authUser');
+  const perluLogin = $('loginNeeded');
+
+  let status = null;
+  try {
+    const response = await fetch('api/auth/me', { cache: 'no-store' });
+    if (response.ok) status = await response.json();
+  } catch {
+    status = null;
+  }
+  if (!status || !status.authEnabled) return;
+
+  authEnabled = true;
+  signedIn = Boolean(status.authenticated);
+  bar.hidden = false;
+  tombolMasuk.hidden = signedIn;
+  tombolKeluar.hidden = !signedIn;
+  label.textContent = signedIn ? (status.user?.email ?? '') : '';
+  perluLogin.hidden = signedIn;
+  if (SEMULA && !signedIn) {
+    perluLogin.textContent = SEMULA;
+    perluLogin.hidden = false;
+  }
+  tombolMasuk.href = 'api/auth/login?next=' + encodeURIComponent(location.pathname);
+  tombolKeluar.addEventListener('click', async () => {
+    try { await fetch('api/auth/logout', { method: 'POST' }); } catch { /* keluar tetap lokal */ }
+    location.reload();
+  });
+  updateCta();
+}
+
+muatAuth();

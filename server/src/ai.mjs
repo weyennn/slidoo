@@ -1,4 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk';
 import { blocksToText } from './extract.mjs';
 import { LIMITS, normalizeOutline } from './outline.mjs';
 
@@ -66,7 +65,7 @@ Every slide also has an "eyebrow" (a short label under ${LIMITS.eyebrow} charact
 
 "notes" are speaker notes: two to four sentences the presenter can say aloud for that slide, including the specifics (figures, names, citations) that are too detailed for the slide itself.
 
-Take every claim, number and name from the document; when it does not say something, leave it out. Skip front matter and back matter such as approval pages, tables of contents, acknowledgements and reference lists. Vary the layouts where the content supports it, since a deck of nothing but bullet lists is tiring to watch.`;
+Use plain text only: no arrows, check marks, emoji, bullet glyphs, ellipsis, or long dashes. Join ideas with commas, colons, or parentheses. Take every claim, number and name from the document; when it does not say something, leave it out. Skip front matter and back matter such as approval pages, tables of contents, acknowledgements and reference lists. Vary the layouts where the content supports it, since a deck of nothing but bullet lists is tiring to watch.`;
 
 const LANGUAGE_RULES = {
   id: `Write every field (titles, bullets, cards, notes, the deck title and subtitle) in Indonesian, even when the document is in another language. Do not translate word for word. Rewrite each idea the way an Indonesian presenter would say it: standard, natural Bahasa Indonesia (EYD/PUEBI), active voice where it reads better, no calques of English sentence structure, and no stiff or archaic phrasing. Use the established Indonesian term where one is in common use (for example "pemodelan topik", "tata kelola"). Keep proper nouns, names of institutions and tools, titles of works, acronyms, formulas, numbers and direct quotations as they are, and keep an English technical term only when Indonesian speakers normally use it untranslated.`,
@@ -97,36 +96,44 @@ export function userPrompt({ text, filename, pages, title, truncated, lang, styl
   return `<document filename=${JSON.stringify(filename)}>\n${text}\n</document>\n\n${language}${styleRule}\n\n${count} ${titleLine}${note}`;
 }
 
+export class AiError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
 /**
- * Ask Claude for the outline. Throws on any failure; the caller falls back to
- * the rule-based outline.
+ * Ask the model for the outline through the OpenAI-compatible gateway
+ * (ANTHROPIC_BASE_URL + /v1/chat/completions). Throws on any failure; the
+ * caller falls back to the rule-based outline.
  * @returns {Promise<{ outline: import('./outline.mjs').Outline, truncated: boolean }>}
  */
 export async function aiOutline(doc, { pages, title, filename, config, signal, lang = 'auto', style = 'standard' }) {
-  const client = new Anthropic();
   const full = blocksToText(doc.blocks);
   const truncated = full.length > config.ai.maxInputChars;
   const text = truncated ? full.slice(0, config.ai.maxInputChars) : full;
+  const base = (process.env.ANTHROPIC_BASE_URL || '').replace(/\/+$/, '');
+  const key = process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || '';
 
-  const stream = client.beta.messages.stream(
-    {
+  const response = await fetch(`${base}/v1/chat/completions`, {
+    method: 'POST',
+    signal,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+    body: JSON.stringify({
       model: config.ai.model,
-      max_tokens: 32000,
-      // A request the safety classifiers decline is re-run on the fallback
-      // model Anthropic recommends for that refusal category.
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
-      output_config: { effort: 'medium', format: { type: 'json_schema', schema: OUTLINE_SCHEMA } },
-      system: SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: userPrompt({ text, filename, pages, title: title || '', truncated, lang, style }) }],
-    },
-    { signal },
-  );
-  const message = await stream.finalMessage();
+      max_tokens: 16000,
+      stream: false,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: `${SYSTEM_PROMPT}\n\nReply with one JSON object matching this JSON schema: ${JSON.stringify(OUTLINE_SCHEMA)}` },
+        { role: 'user', content: userPrompt({ text, filename, pages, title: title || '', truncated, lang, style }) },
+      ],
+    }),
+  });
+  if (!response.ok) throw new AiError(response.status, `HTTP ${response.status}`);
 
-  if (message.stop_reason === 'refusal') throw new Error('model declined the request');
-  if (message.stop_reason === 'max_tokens') throw new Error('model output was cut off');
-  const json = message.content.find((block) => block.type === 'text')?.text;
+  const body = await response.json();
+  const choice = body.choices?.[0];
+  if (choice?.finish_reason === 'length') throw new Error('model output was cut off');
+  const json = choice?.message?.content;
   if (!json) throw new Error('model returned no text');
 
   const outline = normalizeOutline(JSON.parse(json), {
@@ -134,19 +141,62 @@ export async function aiOutline(doc, { pages, title, filename, config, signal, l
     fallbackTitle: title || doc.title || 'Presentasi',
     imageIds: new Set((doc.images ?? []).map((image) => image.id)),
   });
+  // The model can name a deck after something outside the document (a person,
+  // a remembered name). A title the document never says is replaced.
+  const haystack = full.toLowerCase().replace(/\s+/g, ' ');
+  if (!title && outline.title && !haystack.includes(outline.title.toLowerCase())) {
+    outline.title = doc.title || 'Presentasi';
+  }
   if (title) outline.title = title;
   return { outline, truncated };
+}
+
+const PICTURE_PROMPT = 'Describe the picture for the presenter in two or three sentences, in the language of the document (Indonesian if unsure). Describe only what is visible. Do not invent numbers, names, dates or conclusions the picture does not show. If the picture is a logo, decoration or unreadable, say that in one sentence.';
+
+/** One picture described for the speaker notes. Returns null when the model gives nothing usable. */
+export async function describePicture(image, { config, signal }) {
+  const base = (process.env.ANTHROPIC_BASE_URL || '').replace(/\/+$/, '');
+  const key = process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || '';
+  const mime = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif' }[image.ext];
+  if (!mime) return null;
+  const response = await fetch(`${base}/v1/chat/completions`, {
+    method: 'POST',
+    signal: signal ?? AbortSignal.timeout(60000),
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model: config.ai.model,
+      max_tokens: 300,
+      stream: false,
+      messages: [
+        { role: 'system', content: PICTURE_PROMPT },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Describe this picture.' },
+            { type: 'image_url', image_url: { url: `data:${mime};base64,${image.data.toString('base64')}` } },
+          ],
+        },
+      ],
+    }),
+  });
+  if (!response.ok) throw new AiError(response.status, `HTTP ${response.status}`);
+  const body = await response.json();
+  const text = body.choices?.[0]?.message?.content;
+  if (typeof text !== 'string' || !text.trim()) return null;
+  return text.trim().slice(0, 600);
 }
 
 /** A short reason for the server log and the job's warning list. */
 export function describeAiError(error) {
   if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return 'waktu tunggu layanan AI habis';
-  if (error instanceof Anthropic.AuthenticationError) return 'kunci API tidak valid';
-  if (error instanceof Anthropic.PermissionDeniedError) return 'kunci API tidak punya akses ke model';
-  if (error instanceof Anthropic.NotFoundError) return 'model tidak ditemukan';
-  if (error instanceof Anthropic.RateLimitError) return 'batas pemakaian API tercapai';
-  if (error instanceof Anthropic.BadRequestError) return 'permintaan ditolak API';
-  if (error instanceof Anthropic.APIConnectionError) return 'layanan AI tidak bisa dihubungi';
-  if (error instanceof Anthropic.APIError) return `layanan AI bermasalah (HTTP ${error.status})`;
+  if (error instanceof AiError) {
+    if (error.status === 401) return 'kunci API tidak valid';
+    if (error.status === 403) return 'kunci API tidak punya akses ke model';
+    if (error.status === 404) return 'model tidak ditemukan';
+    if (error.status === 429) return 'batas pemakaian API tercapai';
+    if (error.status === 400) return 'permintaan ditolak API';
+    return `layanan AI bermasalah (HTTP ${error.status})`;
+  }
+  if (error?.name === 'TypeError') return 'layanan AI tidak bisa dihubungi';
   return 'layanan AI mengembalikan hasil yang tidak bisa dipakai';
 }

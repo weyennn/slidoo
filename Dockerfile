@@ -3,6 +3,7 @@
 # API. It builds the static site at start-up, so the image has no separate
 # build stage and no nginx.
 FROM node:22-alpine
+RUN apk add --no-cache poppler-utils
 WORKDIR /app
 
 # Install dependencies from the lockfiles first so this layer is cached

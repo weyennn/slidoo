@@ -855,7 +855,7 @@ $('duplicate').addEventListener('click', async () => {
       showBanner(body?.error?.message || `Gagal menduplikat deck (HTTP ${res.status}).`);
       return;
     }
-    location.href = `edit?deck=${encodeURIComponent(body.id)}`;
+    location.href = `sunting-teks?deck=${encodeURIComponent(body.id)}`;
   } catch {
     showBanner('Koneksi bermasalah saat menduplikat deck.');
   } finally {

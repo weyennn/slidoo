@@ -42,7 +42,7 @@ export class JobRunner {
   }
 
   /** Queue a job; returns its id straight away. */
-  submit({ buffer, filename, themeId, pages, title, lang = DEFAULT_LANGUAGE, style = DEFAULT_STYLE }) {
+  submit({ buffer, filename, themeId, pages, title, lang = DEFAULT_LANGUAGE, style = DEFAULT_STYLE, owner = null }) {
     const job = {
       id: randomBytes(16).toString('hex'),
       status: 'queued',
@@ -58,14 +58,14 @@ export class JobRunner {
     this.jobs.set(job.id, job);
     this.pending += 1;
     this.queue = this.queue
-      .then(() => this.#run(job, { buffer, filename, themeId, pages, title, lang, style }))
+      .then(() => this.#run(job, { buffer, filename, themeId, pages, title, lang, style, owner }))
       .finally(() => {
         this.pending -= 1;
       });
     return job.id;
   }
 
-  async #run(job, { buffer, filename, themeId, pages, title, lang, style }) {
+  async #run(job, { buffer, filename, themeId, pages, title, lang, style, owner }) {
     const { config } = this;
     job.status = 'running';
     try {
@@ -120,7 +120,7 @@ export class JobRunner {
       job.pages = outline.slides.length + 2;
 
       job.stage = 'writing';
-      job.deckId = await writeDeck(config.root, outline, { themeId, source: filename, aiNote: job.usedAi, language, images: doc.images });
+      job.deckId = await writeDeck(config.root, outline, { themeId, source: filename, aiNote: job.usedAi, language, images: doc.images, owner });
 
       job.stage = 'building';
       if (config.mode === 'dev') {
@@ -140,6 +140,14 @@ export class JobRunner {
       job.deckUrl = `${config.appUrl}s/${job.deckId}`;
       job.stage = 'done';
       job.status = 'done';
+      try {
+        const { openStore } = await import('./db.mjs');
+        const store = openStore(config.root);
+        await store.syncDecks(config.root);
+        store.record(owner, 'unggah', job.deckId, filename);
+      } catch (error) {
+        this.log.warn('[job ' + job.id + '] index update failed: ' + (error && error.message));
+      }
       this.log.info(`[job ${job.id}] ${filename} → slides/${job.deckId} (${job.pages} pages, ai=${job.usedAi})`);
     } catch (error) {
       job.status = 'error';

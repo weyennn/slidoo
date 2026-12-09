@@ -6,7 +6,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createApp } from '../src/app.mjs';
 import { ROOT, loadConfig } from '../src/config.mjs';
-import { assertDeckOwner } from '../src/edit.mjs';
+import { assertDeckOwner } from '../src/outline-edit.mjs';
 import { ORIGIN_MARKER, readDeckData, writeDeck } from '../src/deck.mjs';
 import { normalizeOutline } from '../src/outline.mjs';
 import { Publisher } from '../src/publish.mjs';
@@ -94,7 +94,7 @@ test('edit: load, autosave twice, and the deck file follows', async () => {
   const data = readDeckData(source);
   assert.equal(data.pristine, true);
   assert.equal(data.data.rev, 3);
-  assert.deepEqual((await fs.readdir(path.join(workspace, 'slides', id))).sort(), ['index.tsx']);
+  assert.deepEqual((await fs.readdir(path.join(workspace, 'slides', id))).sort(), ['index.tsx', 'meta.json']);
 });
 
 test('edit: stale revisions, parallel saves and manual edits are refused', async () => {
@@ -225,12 +225,12 @@ test('publisher: edits are batched into one rebuild', async () => {
 
 test('edit page: served with its assets, and may show pictures it fetched itself', async () => {
   const base = await start();
-  const page = await fetch(`${base}edit?deck=abc`);
+  const page = await fetch(`${base}sunting-teks?deck=abc`);
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy'), /img-src 'self' data: blob:/);
   assert.match(await page.text(), /Edit teks deck/);
   for (const file of ['edit.css', 'edit.js']) assert.equal((await fetch(`${base}${file}`)).status, 200, file);
-  assert.equal((await fetch(`${base}edit/`, { redirect: 'manual' })).status, 308);
+  assert.equal((await fetch(`${base}sunting-teks/`, { redirect: 'manual' })).status, 308);
   assert.equal((await (await fetch(`${base}api/config`)).json()).limits.bullet, 120);
   assert.deepEqual(await (await fetch(`${base}api/publish-status`)).json(), { state: 'idle', error: null });
 });
