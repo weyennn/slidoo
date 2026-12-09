@@ -174,8 +174,8 @@ const INK = {
 ${ink}
 } as const;
 
-const AiNote = ({ color, left }: { color: string; left: number }) => (
-  <div style={{ position: 'absolute', left, bottom: 14, fontFamily: GAMA, fontSize: 20, lineHeight: 1.3, color, opacity: 0.85 }}>
+const AiNote = ({ color, left, top }: { color: string; left: number; top?: number }) => (
+  <div style={{ position: 'absolute', left, ...(top === undefined ? { bottom: 14 } : { top }), fontFamily: GAMA, fontSize: 20, lineHeight: 1.3, color, opacity: 0.85 }}>
     ${text.aiNote}
   </div>
 );
@@ -187,7 +187,7 @@ const Figure = ({ src, alt, height, width }: { src: string; alt: string; height:
 );
 
 const Caption = ({ children }: { children: React.ReactNode }) => (
-  <p style={{ fontFamily: GAMA, fontSize: 28, lineHeight: 1.4, color: INK.muted, margin: '20px 0 0', textAlign: 'center' }}>{children}</p>
+  <p style={{ fontFamily: GAMA, fontSize: 30, lineHeight: 1.4, color: INK.muted, margin: '20px 0 0', textAlign: 'center' }}>{children}</p>
 );
 
 const SlideEyebrow = ({ children }: { children: React.ReactNode }) => (
@@ -232,7 +232,7 @@ const BulletList = ({ children }: { children: React.ReactNode }) => (
       padding: 0,
       display: 'flex',
       flexDirection: 'column',
-      gap: 26,
+      gap: 28,
       maxWidth: 1560,
     }}
   >
@@ -241,8 +241,8 @@ const BulletList = ({ children }: { children: React.ReactNode }) => (
 );
 
 const Bullet = ({ children }: { children: React.ReactNode }) => (
-  <li style={{ display: 'flex', gap: 28, fontFamily: GAMA, fontSize: 32, lineHeight: 1.4, color: INK.body }}>
-    <span style={{ flex: 'none', width: 14, height: 14, marginTop: 16, background: INK.marker }} />
+  <li style={{ display: 'flex', gap: 28, fontFamily: GAMA, fontSize: 'var(--bullet-size, 38px)', lineHeight: 1.4, color: INK.body }}>
+    <span style={{ flex: 'none', width: 16, height: 16, marginTop: 19, background: INK.marker }} />
     <span>{children}</span>
   </li>
 );
@@ -264,7 +264,7 @@ const AgendaList = ({ children }: { children: React.ReactNode }) => (
 );
 
 const AgendaItem = ({ n, children }: { n: string; children: React.ReactNode }) => (
-  <li style={{ display: 'flex', gap: 28, alignItems: 'baseline', fontFamily: GAMA, fontSize: 32, lineHeight: 1.4, color: INK.body }}>
+  <li style={{ display: 'flex', gap: 28, alignItems: 'baseline', fontFamily: GAMA, fontSize: 34, lineHeight: 1.4, color: INK.body }}>
     <span style={{ flex: 'none', width: 56, fontWeight: 700, color: INK.eyebrow }}>{n}</span>
     <span>{children}</span>
   </li>
@@ -276,10 +276,10 @@ const CardRow = ({ children }: { children: React.ReactNode }) => (
 
 const Card = ({ heading, children }: { heading: string; children: React.ReactNode }) => (
   <div style={${cardStyle}}>
-    <div style={{ fontFamily: GAMA, fontSize: 30, fontWeight: 700, lineHeight: 1.25, color: INK.cardHeading }}>
+    <div style={{ fontFamily: GAMA, fontSize: 34, fontWeight: 700, lineHeight: 1.25, color: INK.cardHeading }}>
       {heading}
     </div>
-    <p style={{ fontFamily: GAMA, fontSize: 26, lineHeight: 1.5, color: INK.muted, margin: '14px 0 0' }}>
+    <p style={{ fontFamily: GAMA, fontSize: 30, lineHeight: 1.5, color: INK.muted, margin: '14px 0 0' }}>
       {children}
     </p>
   </div>
@@ -291,15 +291,21 @@ const Statement = ({ children }: { children: React.ReactNode }) => (
   </p>
 );
 
-const DataTable = ({ headers, rows }: { headers: string[]; rows: string[][] }) => (
+// A column is numeric when every body cell is a number, percentage or Rp amount; numbers read best right-aligned.
+const isNumber = (value: string) => /^[+\\-\u2212(]?\\s*(?:Rp\\.?\\s*)?[0-9][0-9.,\\s]*\\s*(?:%|persen)?\\)?$/i.test(value.trim());
+
+const DataTable = ({ headers, rows, size = 28 }: { headers: string[]; rows: string[][]; size?: number }) => {
+  const pad = size >= 28 ? 16 : 11;
+  const numeric = headers.map((_, c) => rows.length > 0 && rows.every((row) => isNumber(row[c] ?? '')));
+  return (
   <table
     style={{
       width: '100%',
       marginTop: 40,
       borderCollapse: 'collapse',
       fontFamily: GAMA,
-      fontSize: 26,
-      lineHeight: 1.4,
+      fontSize: size,
+      lineHeight: 1.35,
       color: INK.body,
     }}
   >
@@ -309,8 +315,8 @@ const DataTable = ({ headers, rows }: { headers: string[]; rows: string[][] }) =
           <th
             key={i}
             style={{
-              textAlign: 'left',
-              padding: '18px 24px',
+              textAlign: numeric[i] ? 'right' : 'left',
+              padding: \`\${pad + 2}px 24px\`,
               fontWeight: 700,
               color: INK.cardHeading,
               borderBottom: \`4px solid \${INK.rule}\`,
@@ -329,7 +335,8 @@ const DataTable = ({ headers, rows }: { headers: string[]; rows: string[][] }) =
             <td
               key={c}
               style={{
-                padding: '16px 24px',
+                padding: \`\${pad}px 24px\`,
+                textAlign: numeric[c] ? 'right' : 'left',
                 borderBottom: \`1px solid \${INK.muted}40\`,
                 verticalAlign: 'top',
               }}
@@ -341,7 +348,8 @@ const DataTable = ({ headers, rows }: { headers: string[]; rows: string[][] }) =
       ))}
     </tbody>
   </table>
-);`;
+  );
+};`;
 }
 
 function coverPage(outline, spec) {
@@ -383,7 +391,7 @@ function closingPage(outline, spec, aiNote, text) {
 
 function contentPage(name, slide, spec, aiNote) {
   const { content, section } = spec.frames;
-  const note = aiNote ? `\n    <AiNote color={INK.muted} left={120} />` : '';
+  const note = aiNote ? `\n    <AiNote color={INK.muted} left={120} top={30} />` : '';
   const eyebrow = slide.eyebrow ? `<SlideEyebrow>${jsxText(slide.eyebrow)}</SlideEyebrow>` : '';
   const head = (indent) =>
     [eyebrow, `<SlideTitle>${jsxText(slide.title)}</SlideTitle>`]
@@ -424,7 +432,9 @@ ${inner}${body}
     body = `    <CardRow>\n${cards}\n    </CardRow>`;
   } else if (slide.layout === 'table' && slide.table) {
     const caption = slide.body ? `\n    <Caption>${jsxText(slide.body)}</Caption>` : '';
-    body = `    <DataTable headers={${JSON.stringify(slide.table.headers)}} rows={${JSON.stringify(slide.table.rows)}} />${caption}`;
+    // Dense tables use a smaller type size so the last row stays on the slide.
+    const size = slide.table.rows.length * slide.table.headers.length > 12 ? 24 : 28;
+    body = `    <DataTable headers={${JSON.stringify(slide.table.headers)}} rows={${JSON.stringify(slide.table.rows)}} size={${size}} />${caption}`;
   } else if (slide.layout === 'statement') {
     body = `    <Rule />\n    <Statement>${jsxText(slide.body)}</Statement>`;
   } else if (slide.layout === 'figure') {
@@ -435,7 +445,7 @@ ${inner}${body}
     const bullets = slide.bullets.map((text) => `      <Bullet>${jsxText(text)}</Bullet>`).join('\n');
     body = `    <BulletList>\n${bullets}\n    </BulletList>`;
     if (slide.image) {
-      body = `    <div style={{ display: 'flex', gap: 64, alignItems: 'flex-start' }}>\n      <div style={{ flex: 1 }}>\n${body}\n      </div>\n      <Figure src={image${slide.image}} alt=${JSON.stringify(slide.title)} height={540} width={640} />\n    </div>`;
+      body = `    <div style={{ display: 'flex', gap: 56, alignItems: 'flex-start', ...({ '--bullet-size': '34px' } as React.CSSProperties) }}>\n      <div style={{ flex: 1 }}>\n${body}\n      </div>\n      <Figure src={image${slide.image}} alt=${JSON.stringify(slide.title)} height={540} width={640} />\n    </div>`;
     }
   }
   return `const ${name}: Page = () => (

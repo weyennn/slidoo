@@ -252,3 +252,22 @@ test('system prompt adds the researched storyline, qualifier and notes rules', (
   assert.match(SYSTEM_PROMPT, /talking points, not a script/);
   assert.match(userPrompt({ text: 'Isi', filename: 'a.pdf', pages: 8, title: '', truncated: false, lang: 'id', style: 'teaching' }), /learning objectives/);
 });
+
+test('deck: table type size follows density, numeric columns align right, side bullets are smaller', async () => {
+  const empty = { eyebrow: 'x', title: 'Judul', bullets: [], cards: [], body: '', notes: '', image: 0, table: null };
+  const outline = {
+    title: 'Uji', subtitle: '',
+    slides: [
+      { ...empty, layout: 'table', table: { headers: ['A', 'B', 'C'], rows: [['x', '1.250', '10%'], ['y', '980', '12%']] } },
+      { ...empty, layout: 'table', table: { headers: ['A', 'B', 'C', 'D'], rows: Array.from({ length: 4 }, () => ['a', 'b', 'c', 'd']) } },
+      { ...empty, layout: 'bullets', bullets: ['satu', 'dua', 'tiga'], image: 1 },
+    ],
+  };
+  const prelude = await loadThemePrelude(ROOT, 'ugm-official');
+  const code = renderDeck(outline, { slideId: 'uji-abc123', themeId: 'ugm-official', prelude, createdAt: '2026-01-01T00:00:00.000Z', source: 'a.pdf', imageFiles: { 1: 'image-1.png' } });
+  assert.ok(code.includes('size={28} />'), 'small table keeps the large size');
+  assert.ok(code.includes('size={24} />'), 'dense table shrinks');
+  assert.match(code, /const isNumber = /);
+  assert.match(code, /textAlign: numeric\[c\] \? 'right' : 'left'/);
+  assert.ok(code.includes("'--bullet-size': '34px'"));
+});

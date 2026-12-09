@@ -39,16 +39,32 @@ Kanvas 1920 x 1080 piksel. Untuk membandingkan dengan patokan PowerPoint (slide 
 
 Kesimpulan audit: ukuran huruf isi (poin, kartu, tabel) lebih kecil daripada patokan umum untuk layar proyeksi. Ini temuan terpenting, tetapi mengubahnya berisiko: teks lebih besar bisa meluap dari batas karakter di `LIMITS` (poin 120 karakter, kartu 170, sel 55) sehingga perlu uji visual pada tiga tema.
 
-## 3. Usulan perubahan (belum dikerjakan)
+## 3. Perubahan yang sudah dikerjakan (9 Des 2026)
 
-1. **Naikkan ukuran isi**: poin 32 ke 36 atau 40 px, isi kartu 26 ke 30 atau 32 px, sel tabel 26 ke 30 px, judul slide 56 ke 60 atau 64 px. Wajib disertai pengecekan visual pada tiga tema dan pengurangan `LIMITS` bila meluap.
-2. **Rata kanan untuk kolom angka** di `DataTable` (deteksi sel yang berisi angka, persen, atau mata uang), header ikut rata kanan.
-3. **Batas jenis layout per deck** di prompt: pakai paling banyak 5 jenis berbeda.
+Diuji secara visual dengan `scripts/visual-check/run.sh`: tiap layout pada batas karakter maksimum, tiga tema, tangkapan layar via Chrome tanpa kepala.
+
+| Elemen | Sebelum | Sesudah |
+|---|---|---|
+| Poin (`Bullet`) | 32 px | 38 px (34 px bila ada gambar di samping) |
+| Butir agenda | 32 px | 34 px |
+| Judul kartu / isi kartu | 30 / 26 px | 34 / 30 px |
+| Keterangan gambar | 28 px | 30 px |
+| Sel tabel | 26 px | 28 px; tabel padat (lebih dari 12 sel) 24 px dengan padding lebih rapat |
+| Kolom angka di tabel | rata kiri | rata kanan (kolom yang semua selnya angka, persen, atau Rp), header ikut |
+| Catatan AI | di dasar slide (tertutup pita footer pada tema Official, bertumpuk dengan teks footer pada Midnight dan Heritage) | di kiri atas slide konten, selalu terbaca |
+
+Hasil uji pada batas maksimum: semua layout muat di kanvas pada tiga tema. Slide dengan lima poin 120 karakter mepet ke footer (muat, tanpa tumpang tindih). Temuan tambahan dari uji visual: catatan AI sebelumnya tidak terlihat di tema Official dan bertumpuk dengan teks footer di dua tema lain; itu diperbaiki.
+
+## 4. Usulan berikutnya (belum dikerjakan)
+
+1. **Batas jenis layout per deck** di prompt: pakai paling banyak 5 jenis berbeda.
+2. **Judul slide** 56 ke 60 atau 64 px (belum diuji meluap).
+3. **Layout `statement`** meninggalkan separuh bawah slide kosong; ukuran huruf bisa dinaikkan ke 44 px.
 4. **Agenda penanda bagian aktif** pada slide pemisah (mengulang agenda dengan bagian berjalan disorot). Butuh layout baru, jadi dikerjakan terpisah.
 5. **Cek margin kanvas**: bandingkan padding bingkai tema dengan patokan 1 inci (sekitar 144 px di kanvas 1920).
-6. **Uji visual otomatis**: render tiap layout ke gambar (browser tanpa kepala) pada tiga tema, supaya perubahan ukuran huruf bisa diperiksa mata.
+6. Uji visual otomatis sudah ada (`scripts/visual-check/`); belum dipasang sebagai tes CI karena butuh Chrome.
 
-## 4. Sumber
+## 5. Sumber
 
 - Grid, ruang kosong, hierarki: [USC Scalar, Presentation matters](https://scalar.usc.edu/works/c2c-digital-magazine-spring--summer-2021/presentation-matters); [OpenStax, layout and design principles](https://openstax.org/books/workplace-software-skills/pages/6-3-formatting-microsoft-powerpoint-slides-layout-and-design-principles); [Lumen, Slide layout](https://courses.lumenlearning.com/wm-publicspeaking/chapter/slide-layout/); [Visme, presentation layout](https://visme.co/blog/presentation-layout/); [Gamma, beyond bullet points](https://gamma.app/insights/beyond-bullet-points-smarter-slide-design-in-gamma)
 - CRAP dan Gestalt: [Presentation Zen, design fundamentals](https://presentationzen.com/blog/design-fundamentals-contrast-repetition-alignment-proximity); [UW-Madison Design Lab, CRAP](https://designlab.wisc.edu/resources/design-tips-and-tricks/crap-principles/); [MIT CommKit, slide design](https://mitcommlab.mit.edu/aeroastro/commkit/slide-design/)
