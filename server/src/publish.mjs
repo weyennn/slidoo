@@ -9,13 +9,15 @@ const UPLOAD_LINK = (base) => `
 <style>
   #slidoo-upload-link {
     position: fixed; right: 24px; bottom: 24px; z-index: 50;
-    padding: 12px 20px; border-radius: 999px;
+    padding: 12px 18px; border-radius: 12px;
     background: #01416b; color: #fff; text-decoration: none;
-    font: 700 14px/1 'Gama Sans', Arial, sans-serif;
-    box-shadow: 0 8px 24px rgba(1, 65, 107, 0.28);
+    border: 1px solid #01416b;
+    font: 700 14.5px/1.2 'Gama Sans', system-ui, Arial, sans-serif;
+    box-shadow: 0 4px 14px rgba(1, 65, 107, 0.26);
+    transition: background .15s, box-shadow .15s, transform .12s;
   }
-  #slidoo-upload-link:hover { background: #0e2841; }
-  #slidoo-upload-link:focus-visible { outline: 3px solid #fdd402; outline-offset: 3px; }
+  #slidoo-upload-link:hover { background: #013355; box-shadow: 0 6px 18px rgba(1, 65, 107, 0.34); transform: translateY(-1px); }
+  #slidoo-upload-link:focus-visible { outline: none; box-shadow: 0 0 0 2px #fff, 0 0 0 4px #01416b; }
 </style>
 <script>
   (() => {
@@ -144,7 +146,11 @@ export class Publisher {
   async #brand(outDir) {
     const file = path.join(outDir, 'index.html');
     let html = await fs.readFile(file, 'utf8');
-    html = html.replace('<title>open-slide</title>', '<title>Slidoo</title>');
+    if (html.includes('<title>open-slide</title>')) {
+      html = html.replace('<title>open-slide</title>', '<title>Slidoo</title>');
+    } else {
+      this.log.warn('[build] expected <title>open-slide</title> not found while branding index.html');
+    }
     html = html.replace('</body>', `${UPLOAD_LINK(this.config.base)}</body>`);
     await fs.writeFile(file, html, 'utf8');
   }

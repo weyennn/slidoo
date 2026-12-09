@@ -3,13 +3,14 @@ import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
-import { FORMATS, MAX_PAGES, MIN_PAGES, PAGE_OPTIONS, THEMES } from './config.mjs';
-import { deckAssetPath, describeDeck, loadDeck, saveDeck } from './edit.mjs';
+import { DEFAULT_STYLE, FORMATS, MAX_PAGES, MIN_PAGES, PAGE_OPTIONS, STYLES, THEMES } from './config.mjs';
+import { assertDeckOwner, deckAssetPath, describeDeck, duplicateDeck, loadDeck, saveDeck } from './edit.mjs';
 import { UserError } from './errors.mjs';
 import { extensionOf } from './extract.mjs';
 import { JobRunner } from './jobs.mjs';
 import { DEFAULT_LANGUAGE, LANGUAGES } from './language.mjs';
 import { LIMITS } from './outline.mjs';
+import { renderPrintHtml } from './print.mjs';
 import { Publisher } from './publish.mjs';
 import { RetentionSweeper } from './retention.mjs';
 
@@ -48,7 +49,8 @@ const UPLOAD_FILES = {
   'edit.js': 'edit.js',
 };
 const EDIT_BODY_LIMIT = 300 * 1024;
-const EDIT_ROUTE_RE = /^api\/decks\/([^/]+)\/(outline|assets\/[^/]+)$/;
+const EDIT_ROUTE_RE = /^api\/decks\/([^/]+)\/(outline|duplicate|print|assets\/[^/]+)$/;
+const PRINT_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'";
 
 function sendJson(res, status, body, headers = {}) {
   const payload = JSON.stringify(body);
@@ -96,10 +98,14 @@ function resolveInside(root, relative) {
   return file === root || file.startsWith(root + path.sep) ? file : null;
 }
 
+function formatLimit(limit) {
+  return limit >= 1024 * 1024 ? `${Math.floor(limit / 1024 / 1024)} MB` : `${Math.max(1, Math.floor(limit / 1024))} KB`;
+}
+
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const tooLarge = () =>
-      new UserError(`File terlalu besar. Maksimal ${Math.floor(limit / 1024 / 1024)} MB.`, {
+      new UserError(`Data terlalu besar. Maksimal ${formatLimit(limit)}.`, {
         status: 413,
         code: 'too_large',
       });
@@ -138,27 +144,47 @@ export function createApp(config, log = console) {
   const fontsDir = path.join(config.root, 'assets', 'fonts');
   /** @type {Map<string, number[]>} upload times per client */
   const recentUploads = new Map();
+  /** @type {Map<string, number[]>} edit save times per client */
+  const recentEdits = new Map();
 
   function clientKey(req) {
     const forwarded = config.trustProxy ? String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim() : '';
     return forwarded || req.socket.remoteAddress || 'unknown';
   }
 
-  function checkRateLimit(req) {
+  function enforceRateLimit(bucket, req, limit, message) {
     const key = clientKey(req);
     const since = Date.now() - 60 * 60 * 1000;
-    const times = (recentUploads.get(key) ?? []).filter((t) => t > since);
-    if (times.length >= config.rateLimitPerHour) {
-      throw new UserError('Terlalu banyak unggahan dalam satu jam terakhir. Coba lagi nanti.', {
+    const times = (bucket.get(key) ?? []).filter((t) => t > since);
+    if (times.length >= limit) {
+      throw new UserError(message, {
         status: 429,
         code: 'rate_limited',
       });
     }
     times.push(Date.now());
-    recentUploads.set(key, times);
-    if (recentUploads.size > 5000) {
-      for (const [k, v] of recentUploads) if (v.every((t) => t <= since)) recentUploads.delete(k);
+    bucket.set(key, times);
+    if (bucket.size > 5000) {
+      for (const [k, v] of bucket) if (v.every((t) => t <= since)) bucket.delete(k);
     }
+  }
+
+  function checkRateLimit(req) {
+    enforceRateLimit(
+      recentUploads,
+      req,
+      config.rateLimitPerHour,
+      'Terlalu banyak unggahan dalam satu jam terakhir. Coba lagi nanti.',
+    );
+  }
+
+  function checkEditRateLimit(req) {
+    enforceRateLimit(
+      recentEdits,
+      req,
+      config.editRateLimitPerHour ?? 120,
+      'Terlalu banyak perubahan dalam satu jam terakhir. Coba lagi nanti.',
+    );
   }
 
   function publicConfig() {
@@ -168,6 +194,8 @@ export function createApp(config, log = console) {
       themes: THEMES,
       languages: LANGUAGES,
       defaultLanguage: DEFAULT_LANGUAGE,
+      styles: STYLES,
+      defaultStyle: DEFAULT_STYLE,
       pageOptions: PAGE_OPTIONS,
       minPages: MIN_PAGES,
       maxPages: MAX_PAGES,
@@ -192,7 +220,18 @@ export function createApp(config, log = console) {
 
   async function editDeck(req, res, [, id, target]) {
     requireAccess(req);
+    await assertDeckOwner(config.root, id, req.user?.email ?? null);
+    if (target === 'duplicate') {
+      if (req.method !== 'POST') {
+        return sendJson(res, 405, { error: { code: 'method_not_allowed', message: 'Gunakan POST.' } }, { Allow: 'POST' });
+      }
+      checkRateLimit(req);
+      const created = await duplicateDeck(config.root, id);
+      publisher.requestBuild();
+      return sendJson(res, 201, { ...created, build: publisher.rebuildStatus });
+    }
     if (target === 'outline' && req.method === 'PUT') {
+      checkEditRateLimit(req);
       let body;
       try {
         body = JSON.parse((await readBody(req, EDIT_BODY_LIMIT)).toString('utf8'));
@@ -217,6 +256,17 @@ export function createApp(config, log = console) {
     }
     if (target === 'outline') {
       return sendJson(res, 200, { ...describeDeck(id, await loadDeck(config.root, id)), build: publisher.rebuildStatus });
+    }
+    if (target === 'print') {
+      const deck = await loadDeck(config.root, id);
+      const html = await renderPrintHtml(config.root, id, deck.data);
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': Buffer.byteLength(html),
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': PRINT_CSP,
+      });
+      return res.end(req.method === 'HEAD' ? undefined : html);
     }
     await loadDeck(config.root, id); // only Slidoo's own decks expose pictures
     const file = deckAssetPath(config.root, id, target.slice('assets/'.length));
@@ -261,6 +311,9 @@ export function createApp(config, log = console) {
     const lang = url.searchParams.get('lang') ?? DEFAULT_LANGUAGE;
     if (!LANGUAGES.some((l) => l.id === lang)) throw new UserError('Bahasa slide tidak dikenal.', { code: 'bad_lang' });
 
+    const style = url.searchParams.get('style') ?? DEFAULT_STYLE;
+    if (!STYLES.some((s) => s.id === style)) throw new UserError('Gaya presentasi tidak dikenal.', { code: 'bad_style' });
+
     const title = (url.searchParams.get('title') ?? '').replace(/\s+/g, ' ').trim();
     if (title.length > LIMITS.deckTitle) {
       throw new UserError(`Judul maksimal ${LIMITS.deckTitle} karakter.`, { code: 'bad_title' });
@@ -277,7 +330,7 @@ export function createApp(config, log = console) {
     const buffer = await readBody(req, config.maxUploadBytes);
     if (buffer.length === 0) throw new UserError('File kosong.', { code: 'empty_file' });
 
-    const jobId = jobs.submit({ buffer, filename, themeId, pages, title, lang });
+    const jobId = jobs.submit({ buffer, filename, themeId, pages, title, lang, style });
     sendJson(res, 202, { jobId });
   }
 
@@ -331,6 +384,7 @@ export function createApp(config, log = console) {
     if (relative === 'api/config') return sendJson(res, 200, publicConfig());
     if (relative === 'api/publish-status') return sendJson(res, 200, publisher.rebuildStatus);
     if (relative.startsWith('api/jobs/')) {
+      requireAccess(req);
       const job = jobs.get(relative.slice('api/jobs/'.length));
       if (!job) throw new UserError('Pekerjaan tidak ditemukan. Unggah ulang dokumennya.', { status: 404, code: 'not_found' });
       return sendJson(res, 200, job);

@@ -3,23 +3,24 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Unggah dokumen — Slidoo</title>
+<title>Unggah dokumen - Slidoo</title>
 <meta name="description" content="Unggah dokumen dan dapatkan draf deck presentasi bertema UGM." />
 <link rel="preload" href="fonts/Gama-Sans-Regular.otf" as="font" type="font/otf" crossorigin />
 <link rel="preload" href="fonts/Gama-Sans-Bold.otf" as="font" type="font/otf" crossorigin />
 <link rel="stylesheet" href="upload.css" />
 </head>
 <body>
+<a class="skip-link" href="#main">Lewati ke konten</a>
 
 <header class="topbar">
-  <div class="brand">
+  <a class="brand" id="brandLink" href="./" aria-label="Slidoo, ke semua deck">
     <span class="brand-mark" aria-hidden="true">S</span>
     <span class="brand-name">Slidoo</span>
-  </div>
+  </a>
   <a class="back" id="homeLink" href="./"><span aria-hidden="true">←</span> Semua deck</a>
 </header>
 
-<main>
+<main id="main">
   <section class="work" aria-labelledby="heading">
     <h1 id="heading">Dokumen masuk,<br /><em>deck keluar.</em></h1>
     <p class="sub">Unggah dokumenmu. Slidoo menyusun drafnya, lalu kamu poles sebelum presentasi.</p>
@@ -77,7 +78,7 @@
           </select>
         </div>
 
-        <div class="field full">
+        <div class="field">
           <label for="lang">Bahasa slide</label>
           <select id="lang" name="lang">
             <option value="id" selected>Indonesia</option>
@@ -85,6 +86,17 @@
             <option value="en">English</option>
           </select>
           <p class="field-help" id="langHelp">Dokumen berbahasa lain diterjemahkan oleh AI ke bahasa yang dipilih.</p>
+        </div>
+
+        <div class="field">
+          <label for="style">Gaya presentasi</label>
+          <select id="style" name="style">
+            <option value="standard" selected>Standar</option>
+            <option value="academic">Akademik / Seminar</option>
+            <option value="executive">Paparan Pimpinan</option>
+            <option value="teaching">Bahan Ajar</option>
+          </select>
+          <p class="field-help">Mengatur fokus dan struktur kerangka saat disusun AI.</p>
         </div>
 
         <fieldset class="field full">

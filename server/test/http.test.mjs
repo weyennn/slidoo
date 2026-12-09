@@ -63,7 +63,7 @@ test('serves the upload page, its assets and the public config', async () => {
   const page = await fetch(`${base}upload`);
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy'), /default-src 'self'/);
-  assert.match(await page.text(), /<title>Unggah dokumen — Slidoo<\/title>/);
+  assert.match(await page.text(), /<title>Unggah dokumen - Slidoo<\/title>/);
   assert.equal((await fetch(`${base}upload.js`)).headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal((await fetch(`${base}fonts/Gama-Sans-Bold.otf`)).status, 200);
 
@@ -131,6 +131,22 @@ test('requires the access code when one is configured', async () => {
     headers: { Authorization: 'Bearer rahasia' },
   });
   assert.equal(right.status, 202);
+  const { jobId } = await right.json();
+  assert.equal((await fetch(`${base}api/jobs/${jobId}`)).status, 401);
+  assert.equal((await fetch(`${base}api/jobs/${jobId}`, { headers: { Authorization: 'Bearer rahasia' } })).status, 200);
+});
+
+test('oversized edit body reports limit in KB, not 0 MB', async () => {
+  const base = await start();
+  const res = await fetch(`${base}api/decks/demo-123/outline`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: 'x'.repeat(310 * 1024),
+  });
+  assert.equal(res.status, 413);
+  const body = await res.json();
+  assert.equal(body.error.code, 'too_large');
+  assert.match(body.error.message, /300 KB/);
 });
 
 test('limits uploads per client per hour', async () => {

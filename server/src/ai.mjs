@@ -14,9 +14,9 @@ const OUTLINE_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['layout', 'eyebrow', 'title', 'bullets', 'cards', 'body', 'notes', 'image'],
+        required: ['layout', 'eyebrow', 'title', 'bullets', 'cards', 'body', 'notes', 'image', 'table'],
         properties: {
-          layout: { type: 'string', enum: ['agenda', 'section', 'bullets', 'cards', 'statement', 'figure'] },
+          layout: { type: 'string', enum: ['agenda', 'section', 'bullets', 'cards', 'statement', 'figure', 'table'] },
           eyebrow: { type: 'string' },
           title: { type: 'string' },
           bullets: { type: 'array', items: { type: 'string' } },
@@ -32,6 +32,15 @@ const OUTLINE_SCHEMA = {
           body: { type: 'string' },
           notes: { type: 'string' },
           image: { type: 'integer' },
+          table: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['headers', 'rows'],
+            properties: {
+              headers: { type: 'array', items: { type: 'string' } },
+              rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+            },
+          },
         },
       },
     },
@@ -49,6 +58,7 @@ Each slide uses one layout, and only the fields that layout reads are shown; lea
 - "cards": title plus 2 or 3 "cards" for parallel items such as options, phases or findings. Each card has a "heading" under ${LIMITS.cardHeading} characters and a "body" under ${LIMITS.cardBody} characters.
 - "statement": title plus a "body" paragraph under ${LIMITS.body} characters, for a definition, a research question, or one key result.
 - "figure": title plus an "image" and an optional "body" caption under ${LIMITS.caption} characters. Use it only for a picture, chart or diagram the document contains.
+- "table": title plus "table" with 2 to ${LIMITS.tableCols} "headers" and 1 to ${LIMITS.tableRows} "rows" (each cell under ${LIMITS.tableCell} characters), plus an optional "body" caption under ${LIMITS.caption} characters. Use it for concise comparisons or quantitative summaries from the document; leave "table" as { "headers": [], "rows": [] } on every other layout.
 
 The document text may contain markers such as "[Gambar 3]" or "[Gambar 3: description]" where a picture, chart or diagram sits. You cannot see these pictures, so judge them from the text around the marker. A slide can show one picture: set "image" to that picture's number (on a "figure" slide, or on a "bullets" slide whose points explain it). Use each picture at most once, and only when the surrounding text shows it is a substantive figure; skip decorative or unclear ones. Set "image" to 0 on every other slide, and on all slides when the document has no markers.
 
@@ -64,7 +74,14 @@ const LANGUAGE_RULES = {
   auto: `Write in the language of the document.`,
 };
 
-export function userPrompt({ text, filename, pages, title, truncated, lang }) {
+const STYLE_RULES = {
+  standard: '',
+  academic: `Presentation style: Academic / Seminar. Foreground research questions, methodology, quantitative findings, and objective conclusions.`,
+  executive: `Presentation style: Executive Briefing. Lead with the bottom line, key metrics, strategic implications, and actionable recommendations; keep slides crisp and scannable.`,
+  teaching: `Presentation style: Teaching / Training Material. Introduce core concepts progressively, highlight clear definitions and concrete examples, and finish with key takeaways.`,
+};
+
+export function userPrompt({ text, filename, pages, title, truncated, lang, style = 'standard' }) {
   const count =
     pages === null
       ? 'Choose the number of slides the content needs, between 3 and 13.'
@@ -76,7 +93,8 @@ export function userPrompt({ text, filename, pages, title, truncated, lang }) {
     ? '\n\nThe document was longer than what is shown; only its first part is included. Outline what is here.'
     : '';
   const language = LANGUAGE_RULES[lang] ?? LANGUAGE_RULES.auto;
-  return `<document filename=${JSON.stringify(filename)}>\n${text}\n</document>\n\n${language}\n\n${count} ${titleLine}${note}`;
+  const styleRule = STYLE_RULES[style] ? `\n\n${STYLE_RULES[style]}` : '';
+  return `<document filename=${JSON.stringify(filename)}>\n${text}\n</document>\n\n${language}${styleRule}\n\n${count} ${titleLine}${note}`;
 }
 
 /**
@@ -84,7 +102,7 @@ export function userPrompt({ text, filename, pages, title, truncated, lang }) {
  * the rule-based outline.
  * @returns {Promise<{ outline: import('./outline.mjs').Outline, truncated: boolean }>}
  */
-export async function aiOutline(doc, { pages, title, filename, config, signal, lang = 'auto' }) {
+export async function aiOutline(doc, { pages, title, filename, config, signal, lang = 'auto', style = 'standard' }) {
   const client = new Anthropic();
   const full = blocksToText(doc.blocks);
   const truncated = full.length > config.ai.maxInputChars;
@@ -100,7 +118,7 @@ export async function aiOutline(doc, { pages, title, filename, config, signal, l
       fallbacks: 'default',
       output_config: { effort: 'medium', format: { type: 'json_schema', schema: OUTLINE_SCHEMA } },
       system: SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: userPrompt({ text, filename, pages, title: title || '', truncated, lang }) }],
+      messages: [{ role: 'user', content: userPrompt({ text, filename, pages, title: title || '', truncated, lang, style }) }],
     },
     { signal },
   );
@@ -122,6 +140,7 @@ export async function aiOutline(doc, { pages, title, filename, config, signal, l
 
 /** A short reason for the server log and the job's warning list. */
 export function describeAiError(error) {
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return 'waktu tunggu layanan AI habis';
   if (error instanceof Anthropic.AuthenticationError) return 'kunci API tidak valid';
   if (error instanceof Anthropic.PermissionDeniedError) return 'kunci API tidak punya akses ke model';
   if (error instanceof Anthropic.NotFoundError) return 'model tidak ditemukan';

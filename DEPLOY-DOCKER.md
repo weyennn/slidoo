@@ -1,6 +1,6 @@
 # Slidoo Docker deployment
 
-Slidoo runs as one Node process (`server/src/index.mjs`). It builds the deck site at start-up, then serves the decks, the upload page at `/upload`, and its API. No database is required. Uploaded documents become files under `slides/`, so the container needs a writable workspace, and that is lost when the container is recreated unless you mount it.
+Slidoo runs as one Node process (`server/src/index.mjs`). It builds the deck site at start-up, then serves the decks, the upload page at `/upload`, and its API. No database is required. Uploaded documents become files under `slides/`, which Docker Compose persists in the `slidoo_slides` named volume across container recreations.
 
 ## Build and run with Docker Compose
 
@@ -14,7 +14,7 @@ Slidoo runs as one Node process (`server/src/index.mjs`). It builds the deck sit
    ```
 
 4. Check `http://127.0.0.1:8080/healthz` locally. The first start builds the site, so allow up to a minute. Route the `/slidoo/` prefix to this origin while preserving the prefix; the server accepts requests with or without it. Confirm deep links and asset URLs through the public reverse proxy before announcing availability.
-5. To update, pull/release the intended source and run `docker compose up -d --build`. To stop, use `docker compose down` (there is no persistent application volume).
+5. To update, pull/release the intended source and run `docker compose up -d --build`. To stop without deleting decks, use `docker compose down` (do not pass `-v`, which removes the `slidoo_slides` volume).
 
 `OPEN_SLIDE_BASE` is a build argument passed to `open-slide.config.ts` and must match the externally served prefix. It is not a runtime-only setting: changing it requires rebuilding the image. Use `/slidoo/` when the reverse proxy preserves the prefix (the default); use `/` if the proxy strips the prefix before forwarding.
 

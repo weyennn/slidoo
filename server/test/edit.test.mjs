@@ -6,6 +6,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createApp } from '../src/app.mjs';
 import { ROOT, loadConfig } from '../src/config.mjs';
+import { assertDeckOwner } from '../src/edit.mjs';
 import { ORIGIN_MARKER, readDeckData, writeDeck } from '../src/deck.mjs';
 import { normalizeOutline } from '../src/outline.mjs';
 import { Publisher } from '../src/publish.mjs';
@@ -32,7 +33,7 @@ async function uploadDeck(base, headers = {}) {
   });
   const { jobId } = await res.json();
   for (let i = 0; i < 100; i++) {
-    const job = await (await fetch(`${base}api/jobs/${jobId}`)).json();
+    const job = await (await fetch(`${base}api/jobs/${jobId}`, { headers })).json();
     if (job.status === 'done') return job.deckId;
     if (job.status === 'error') throw new Error(job.error.message);
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -232,4 +233,83 @@ test('edit page: served with its assets, and may show pictures it fetched itself
   assert.equal((await fetch(`${base}edit/`, { redirect: 'manual' })).status, 308);
   assert.equal((await (await fetch(`${base}api/config`)).json()).limits.bullet, 120);
   assert.deepEqual(await (await fetch(`${base}api/publish-status`)).json(), { state: 'idle', error: null });
+});
+
+test('edit: rate limit rejects excessive PUT saves with 429', async () => {
+  const base = await start({ SLIDOO_EDIT_RATE_LIMIT_PER_HOUR: '2' });
+  const id = await uploadDeck(base);
+  const loaded = await (await get(base, id)).json();
+  const r1 = await put(base, id, { rev: 1, outline: loaded.outline });
+  assert.equal(r1.status, 200);
+  const r2 = await put(base, id, { rev: 2, outline: loaded.outline });
+  assert.equal(r2.status, 200);
+  const r3 = await put(base, id, { rev: 3, outline: loaded.outline });
+  assert.equal(r3.status, 429);
+  assert.equal((await r3.json()).error.code, 'rate_limited');
+});
+
+test('edit: assertDeckOwner enforces owner match when identity is provided', async () => {
+  const base = await start();
+  const id = await uploadDeck(base);
+  await assertDeckOwner(workspace, id, null);
+  await assert.rejects(() => assertDeckOwner(workspace, id, 'alice@ugm.ac.id'), { status: 404 });
+  await fs.writeFile(path.join(workspace, 'slides', id, 'meta.json'), JSON.stringify({ owner: 'alice@ugm.ac.id' }));
+  await assertDeckOwner(workspace, id, 'alice@ugm.ac.id');
+  await assert.rejects(() => assertDeckOwner(workspace, id, 'bob@ugm.ac.id'), { status: 404 });
+});
+
+test('edit: table round-trip, duplicate deck, and print/PDF HTML export', async () => {
+  const base = await start();
+  const id = await uploadDeck(base);
+  const loaded = await (await get(base, id)).json();
+
+  // Save a table slide
+  const outline = structuredClone(loaded.outline);
+  outline.slides.push({
+    layout: 'table',
+    eyebrow: 'Data',
+    title: 'Tabel Ringkas <Uji>',
+    bullets: [],
+    cards: [],
+    table: { headers: ['Indikator', '2025', '2026'], rows: [['Pengguna', '120', '340']] },
+    body: 'Catatan tabel.',
+    notes: '',
+    image: 0,
+  });
+  const saved = await put(base, id, { rev: loaded.rev, themeId: 'ugm-heritage', outline });
+  assert.equal(saved.status, 200);
+  const savedBody = await saved.json();
+  assert.equal(savedBody.outline.slides.at(-1).layout, 'table');
+  assert.deepEqual(savedBody.outline.slides.at(-1).table.headers, ['Indikator', '2025', '2026']);
+
+  // Duplicate deck
+  const dupRes = await fetch(`${base}api/decks/${id}/duplicate`, { method: 'POST' });
+  assert.equal(dupRes.status, 201);
+  const dup = await dupRes.json();
+  assert.notEqual(dup.id, id);
+  assert.equal(dup.rev, 1);
+  assert.equal(dup.themeId, 'ugm-heritage');
+  assert.match(dup.outline.title, /\(Salinan\)$/);
+  const dupLoaded = await (await get(base, dup.id)).json();
+  assert.equal(dupLoaded.outline.slides.at(-1).layout, 'table');
+
+  // Print / PDF HTML export
+  const printRes = await fetch(`${base}api/decks/${id}/print`);
+  assert.equal(printRes.status, 200);
+  assert.match(printRes.headers.get('content-type'), /text\/html/);
+  assert.match(printRes.headers.get('content-security-policy'), /default-src 'none'/);
+  const html = await printRes.text();
+  assert.match(html, /@page \{ size: 1920px 1080px; margin: 0; \}/);
+  assert.match(html, /Tabel Ringkas &lt;Uji&gt;/);
+  assert.match(html, /<table class="data-table">/);
+  assert.match(html, /<th>Indikator<\/th>/);
+
+  // Unknown presentation style is rejected
+  const badStyle = await fetch(`${base}api/decks?style=unknown`, {
+    method: 'POST',
+    body: Buffer.from('# Judul\n\nParagraf uji.'),
+    headers: { 'X-Filename': 'a.md', 'Content-Type': 'application/octet-stream' },
+  });
+  assert.equal(badStyle.status, 400);
+  assert.equal((await badStyle.json()).error.code, 'bad_style');
 });

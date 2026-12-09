@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Edit teks deck — Slidoo</title>
+<title>Edit teks deck - Slidoo</title>
 <meta name="robots" content="noindex" />
 <link rel="preload" href="fonts/Gama-Sans-Regular.otf" as="font" type="font/otf" crossorigin />
 <link rel="preload" href="fonts/Gama-Sans-Bold.otf" as="font" type="font/otf" crossorigin />
@@ -11,19 +11,25 @@
 <link rel="stylesheet" href="edit.css" />
 </head>
 <body>
+<a class="skip-link" href="#main">Lewati ke konten</a>
 
 <header class="topbar">
-  <div class="brand">
+  <a class="brand" id="brandLink" href="./" aria-label="Slidoo, ke semua deck">
     <span class="brand-mark" aria-hidden="true">S</span>
     <span class="brand-name">Slidoo</span>
-  </div>
+  </a>
   <div class="save-status" id="saveStatus" data-state="idle" role="status" aria-live="polite">
     <i class="save-dot" aria-hidden="true"></i><span id="saveText"></span>
   </div>
   <a class="back" id="homeLink" href="./"><span aria-hidden="true">←</span> Semua deck</a>
 </header>
 
-<main class="edit-main">
+<main class="edit-main" id="main">
+  <div class="edit-loading" id="loading" role="status" aria-live="polite">
+    <span class="loading-spinner" aria-hidden="true"></span>
+    <span>Memuat isi deck...</span>
+  </div>
+
   <div class="edit-banner" id="banner" role="alert" hidden>
     <p id="bannerText"></p>
     <div class="edit-banner-actions" id="bannerActions"></div>
@@ -50,32 +56,52 @@
       </div>
       <div class="edit-head-actions">
         <a class="cta cta-link" id="openDeck" href="#">Buka deck <span class="arrow" aria-hidden="true">→</span></a>
+        <div class="edit-head-row">
+          <button class="ghost" id="printPdf" type="button">Cetak / PDF</button>
+          <button class="ghost" id="duplicate" type="button">Duplikat deck</button>
+        </div>
         <button class="ghost" id="restore" type="button">Kembalikan ke versi saat dibuka</button>
       </div>
     </div>
 
-    <section class="edit-card" aria-labelledby="deckHeading">
-      <h2 id="deckHeading">Sampul dan tema</h2>
-      <div class="edit-grid">
-        <div class="field full">
-          <label for="deckTitle">Judul deck</label>
-          <input id="deckTitle" type="text" autocomplete="off" />
-        </div>
-        <div class="field full">
-          <label for="deckSubtitle">Subjudul <span class="optional">(opsional)</span></label>
-          <input id="deckSubtitle" type="text" autocomplete="off" />
-        </div>
-        <div class="field">
-          <label for="deckTheme">Tema</label>
-          <select id="deckTheme"></select>
-        </div>
-      </div>
-    </section>
+    <div class="edit-layout">
+      <div class="edit-col">
+        <section class="edit-card" aria-labelledby="deckHeading">
+          <h2 id="deckHeading">Sampul dan tema</h2>
+          <div class="edit-grid">
+            <div class="field full">
+              <label for="deckTitle">Judul deck</label>
+              <input id="deckTitle" type="text" autocomplete="off" />
+            </div>
+            <div class="field full">
+              <label for="deckSubtitle">Subjudul <span class="optional">(opsional)</span></label>
+              <input id="deckSubtitle" type="text" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="deckTheme">Tema</label>
+              <select id="deckTheme"></select>
+            </div>
+          </div>
+        </section>
 
-    <h2 class="edit-section-title" id="slidesHeading">Slide</h2>
-    <p class="edit-note">Sampul dan halaman penutup dibuat otomatis dari judul deck.</p>
-    <ol class="slide-list" id="slides" aria-labelledby="slidesHeading"></ol>
-    <button class="ghost add-slide" id="addSlide" type="button">+ Tambah slide</button>
+        <h2 class="edit-section-title" id="slidesHeading">Slide</h2>
+        <p class="edit-note">Sampul dan halaman penutup dibuat otomatis dari judul deck.</p>
+        <ol class="slide-list" id="slides" aria-labelledby="slidesHeading"></ol>
+        <button class="ghost add-slide" id="addSlide" type="button">+ Tambah slide</button>
+      </div>
+
+      <aside class="live-preview" aria-label="Pratinjau slide">
+        <div class="lp-head">
+          <span class="lp-label" id="previewLabel">Pratinjau sampul</span>
+          <div class="lp-nav">
+            <button class="icon-btn" id="previewPrev" type="button" aria-label="Slide sebelumnya">←</button>
+            <button class="icon-btn" id="previewNext" type="button" aria-label="Slide berikutnya">→</button>
+          </div>
+        </div>
+        <div class="lp-stage" id="previewStage" data-theme="ugm-official"></div>
+        <p class="lp-hint">Pratinjau langsung diperbarui saat kamu mengetik. Klik kartu slide mana pun untuk melihat tampilannya.</p>
+      </aside>
+    </div>
   </div>
 </main>
 

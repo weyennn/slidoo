@@ -5,10 +5,11 @@ import { UserError } from './errors.mjs';
  * The deck is described as data first and rendered to TSX second. A deck is
  * a cover, the `slides` below, and a closing page.
  *
- * @typedef {'agenda' | 'section' | 'bullets' | 'cards' | 'statement' | 'figure'} Layout
+ * @typedef {'agenda' | 'section' | 'bullets' | 'cards' | 'statement' | 'figure' | 'table'} Layout
  * @typedef {{ heading: string, body: string }} Card
+ * @typedef {{ headers: string[], rows: string[][] }} SlideTable
  * @typedef {{ layout: Layout, eyebrow: string, title: string, bullets: string[],
- *   cards: Card[], body: string, notes: string, image: number }} Slide
+ *   cards: Card[], body: string, notes: string, image: number, table: SlideTable | null }} Slide
  * @typedef {{ title: string, subtitle: string, slides: Slide[] }} Outline
  */
 
@@ -28,6 +29,9 @@ export const LIMITS = {
   cardBody: 170,
   body: 330,
   caption: 140,
+  tableCols: 4,
+  tableRows: 5,
+  tableCell: 55,
   notes: 1200,
 };
 
@@ -93,7 +97,24 @@ function toBullet(sentence) {
 }
 
 function emptySlide(layout) {
-  return { layout, eyebrow: '', title: '', bullets: [], cards: [], body: '', notes: '', image: 0 };
+  return { layout, eyebrow: '', title: '', bullets: [], cards: [], body: '', notes: '', image: 0, table: null };
+}
+
+function normalizeTable(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const headers = (Array.isArray(raw.headers) ? raw.headers : [])
+    .slice(0, LIMITS.tableCols)
+    .map((h) => clip(h, LIMITS.tableCell));
+  const nonEmptyHeaders = headers.filter(Boolean);
+  if (nonEmptyHeaders.length < 2) return null;
+  const cols = headers.length;
+  const rows = (Array.isArray(raw.rows) ? raw.rows : [])
+    .filter(Array.isArray)
+    .map((row) => Array.from({ length: cols }, (_, i) => clip(row[i], LIMITS.tableCell)))
+    .filter((row) => row.some(Boolean))
+    .slice(0, LIMITS.tableRows);
+  if (rows.length === 0) return null;
+  return { headers, rows };
 }
 
 /**
@@ -296,21 +317,23 @@ export function normalizeOutline(raw, { pages, fallbackTitle, imageIds = new Set
       .filter((c) => c.heading && c.body)
       .slice(0, LIMITS.cards);
     const body = clip(input.body, LIMITS.body);
+    const table = normalizeTable(input.table);
 
     // A picture is used only if the document has it, and only once.
     const wanted = Number(input.image);
     const image = imageIds.has(wanted) && !usedImages.has(wanted) ? wanted : 0;
 
     let layout = input.layout;
+    if (layout === 'table' && !table) layout = bullets.length >= 2 ? 'bullets' : body ? 'statement' : 'section';
     if (layout === 'figure' && !image) layout = body || bullets.length < 2 ? 'statement' : 'bullets';
     if (image && layout === 'statement') layout = 'figure';
-    if (image && ['agenda', 'section', 'cards'].includes(layout)) layout = 'figure';
+    if (image && ['agenda', 'section', 'cards', 'table'].includes(layout)) layout = 'figure';
     if (layout === 'agenda' && (slides.some((s) => s.layout === 'agenda') || bullets.length < 2)) layout = 'bullets';
     if (layout === 'cards' && cards.length < 2) layout = 'bullets';
     if (layout === 'bullets' && bullets.length < 2) layout = body || bullets.length ? 'statement' : 'section';
     if (layout === 'statement' && !body && bullets.length === 0) layout = 'section';
     if (image && (layout === 'statement' || layout === 'section')) layout = 'figure';
-    if (!['agenda', 'section', 'bullets', 'cards', 'statement', 'figure'].includes(layout)) {
+    if (!['agenda', 'section', 'bullets', 'cards', 'statement', 'figure', 'table'].includes(layout)) {
       layout = bullets.length >= 2 ? 'bullets' : body ? 'statement' : 'section';
     }
 
@@ -321,7 +344,10 @@ export function normalizeOutline(raw, { pages, fallbackTitle, imageIds = new Set
     if (layout === 'agenda') slide.bullets = bullets.slice(0, LIMITS.agendaItems).map((b) => clip(b, LIMITS.agendaItem));
     else if (layout === 'bullets') slide.bullets = bullets.slice(0, LIMITS.bullets).map((b) => clip(b, LIMITS.bullet));
     else if (layout === 'cards') slide.cards = cards;
-    else if (layout === 'statement') slide.body = body || clip(bullets[0], LIMITS.body);
+    else if (layout === 'table') {
+      slide.table = table;
+      slide.body = clip(body, LIMITS.caption);
+    } else if (layout === 'statement') slide.body = body || clip(bullets[0], LIMITS.body);
     else if (layout === 'figure') slide.body = clip(body || bullets[0], LIMITS.caption);
     else slide.body = clip(body, LIMITS.subtitle);
     if (image && (layout === 'figure' || layout === 'bullets')) {

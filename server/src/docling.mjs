@@ -26,13 +26,21 @@ export function imageSize(buffer) {
   }
   if (buffer.length > 4 && buffer[0] === 0xff && buffer[1] === 0xd8) {
     let i = 2;
-    while (i + 9 < buffer.length) {
+    while (i + 3 < buffer.length) {
       if (buffer[i] !== 0xff) return null;
-      const marker = buffer[i + 1];
+      while (i < buffer.length && buffer[i] === 0xff) i += 1;
+      if (i >= buffer.length) return null;
+      const marker = buffer[i];
+      i += 1;
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (i + 2 > buffer.length) return null;
+      const segLen = buffer.readUInt16BE(i);
+      if (segLen < 2 || i + segLen > buffer.length) return null;
       if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
-        return { height: buffer.readUInt16BE(i + 5), width: buffer.readUInt16BE(i + 7) };
+        if (i + 7 > buffer.length) return null;
+        return { height: buffer.readUInt16BE(i + 3), width: buffer.readUInt16BE(i + 5) };
       }
-      i += 2 + buffer.readUInt16BE(i + 2);
+      i += segLen;
     }
   }
   return null;
@@ -105,6 +113,26 @@ async function request(docling, route, init = {}) {
   return response;
 }
 
+async function readResponseWithLimit(response, maxBytes) {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw new UserError('Hasil Doclingo terlalu besar.', { code: 'docling_failed' });
+  }
+  if (!response.body) return Buffer.alloc(0);
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of response.body) {
+    total += chunk.byteLength;
+    if (total > maxBytes) {
+      await response.body.cancel().catch(() => {});
+      throw new UserError('Hasil Doclingo terlalu besar.', { code: 'docling_failed' });
+    }
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks, total);
+}
+
 /**
  * Send a document to Doclingo and return what it made of it.
  * @returns {Promise<{ markdown: string, files: Map<string, Buffer>, warnings: string[] }>}
@@ -144,8 +172,7 @@ export async function convertWithDocling(buffer, filename, docling, log = consol
 
     downloaded = await request(docling, `api/jobs/${jobId}/download`);
     if (!downloaded.ok) throw new UserError(`Hasil Doclingo tidak bisa diunduh (HTTP ${downloaded.status}).`, { code: 'docling_failed' });
-    bytes = Buffer.from(await downloaded.arrayBuffer());
-    if (bytes.length > MAX_DOWNLOAD_BYTES) throw new UserError('Hasil Doclingo terlalu besar.', { code: 'docling_failed' });
+    bytes = await readResponseWithLimit(downloaded, MAX_DOWNLOAD_BYTES);
   } finally {
     const removed = await request(docling, `api/history/${jobId}`, { method: 'DELETE' }).catch((error) => error);
     const status = removed?.status ?? removed?.code;

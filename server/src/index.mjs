@@ -19,6 +19,7 @@ app.server.listen(config.port, config.host, () => {
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
+    app.retention.stop();
     app.server.close(() => process.exit(0));
     // Don't wait on idle keep-alive connections.
     app.server.closeIdleConnections();

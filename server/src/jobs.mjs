@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { aiOutline, describeAiError } from './ai.mjs';
+import { DEFAULT_STYLE } from './config.mjs';
 import { removeDeck, writeDeck } from './deck.mjs';
 import { UserError } from './errors.mjs';
 import { DOCLINGO_FORMATS, extractWithDocling } from './docling.mjs';
@@ -41,7 +42,7 @@ export class JobRunner {
   }
 
   /** Queue a job; returns its id straight away. */
-  submit({ buffer, filename, themeId, pages, title, lang = DEFAULT_LANGUAGE }) {
+  submit({ buffer, filename, themeId, pages, title, lang = DEFAULT_LANGUAGE, style = DEFAULT_STYLE }) {
     const job = {
       id: randomBytes(16).toString('hex'),
       status: 'queued',
@@ -57,14 +58,14 @@ export class JobRunner {
     this.jobs.set(job.id, job);
     this.pending += 1;
     this.queue = this.queue
-      .then(() => this.#run(job, { buffer, filename, themeId, pages, title, lang }))
+      .then(() => this.#run(job, { buffer, filename, themeId, pages, title, lang, style }))
       .finally(() => {
         this.pending -= 1;
       });
     return job.id;
   }
 
-  async #run(job, { buffer, filename, themeId, pages, title, lang }) {
+  async #run(job, { buffer, filename, themeId, pages, title, lang, style }) {
     const { config } = this;
     job.status = 'running';
     try {
@@ -86,7 +87,15 @@ export class JobRunner {
       let outline;
       if (config.ai.enabled) {
         try {
-          const result = await aiOutline(doc, { pages, title, filename, config, lang });
+          const result = await aiOutline(doc, {
+            pages,
+            title,
+            filename,
+            config,
+            lang,
+            style,
+            signal: AbortSignal.timeout(config.ai.timeoutMs ?? 120_000),
+          });
           outline = result.outline;
           job.usedAi = true;
           if (result.truncated) {

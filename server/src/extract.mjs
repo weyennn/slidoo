@@ -213,7 +213,7 @@ export function markdownToBlocks(source, { images = false } = {}) {
       flush();
       if (/^\|[\s:|-]+\|$/.test(line)) continue;
       const cells = line.slice(1, -1).split('|').map((c) => clean(stripInlineMarkdown(c))).filter(Boolean);
-      if (cells.length) blocks.push({ kind: 'para', text: cells.join(' — ') });
+      if (cells.length) blocks.push({ kind: 'para', text: `| ${cells.join(' | ')} |` });
       continue;
     }
     paragraph.push(line.replace(/^>\s?/, ''));

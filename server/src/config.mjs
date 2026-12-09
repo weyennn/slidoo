@@ -60,6 +60,7 @@ export function loadConfig(env = process.env) {
     // Optional shared secret. When set, uploads need `Authorization: Bearer <token>`.
     uploadToken: env.SLIDOO_UPLOAD_TOKEN || '',
     rateLimitPerHour: positiveNumber(env.SLIDOO_RATE_LIMIT_PER_HOUR, 20),
+    editRateLimitPerHour: positiveNumber(env.SLIDOO_EDIT_RATE_LIMIT_PER_HOUR, 120),
     maxQueuedJobs: positiveNumber(env.SLIDOO_MAX_QUEUE, 8),
     // Generated decks are deleted after this many days (prod default 30; 0 = keep forever).
     retentionDays: days(env.SLIDOO_RETENTION_DAYS, mode === 'dev' ? 0 : 30),
@@ -69,10 +70,11 @@ export function loadConfig(env = process.env) {
     trustProxy: env.SLIDOO_TRUST_PROXY === '1',
     ai: {
       enabled: aiSetting === 'on' || (aiSetting !== 'off' && hasCredentials),
-      model: env.SLIDOO_MODEL || 'claude-opus-5-5',
+      model: env.SLIDOO_MODEL || 'claude-sonnet-5-5',
       // Longer documents are still accepted; the job reports that only this
       // much text was sent to the model.
-      maxInputChars: positiveNumber(env.SLIDOO_AI_MAX_CHARS, 400_000),
+      maxInputChars: positiveNumber(env.SLIDOO_AI_MAX_CHARS, 100_000),
+      timeoutMs: Math.round(positiveNumber(env.SLIDOO_AI_TIMEOUT_SEC, 120) * 1000),
     },
   };
 }
@@ -93,3 +95,11 @@ export const FORMATS = [
   { ext: 'txt', label: 'TXT' },
   { ext: 'md', label: 'MD' },
 ];
+
+export const STYLES = [
+  { id: 'standard', label: 'Standar' },
+  { id: 'academic', label: 'Akademik / Seminar' },
+  { id: 'executive', label: 'Paparan Pimpinan' },
+  { id: 'teaching', label: 'Bahan Ajar' },
+];
+export const DEFAULT_STYLE = 'standard';

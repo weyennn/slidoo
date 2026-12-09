@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ORIGIN_MARKER } from './deck.mjs';
+import { withDeckLock } from './edit.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SWEEP_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -65,7 +66,9 @@ export class RetentionSweeper {
     const { root, retentionDays, mode } = this.config;
     const expired = await findExpiredDecks(root, retentionDays, now);
     if (expired.length === 0) return [];
-    for (const id of expired) await fs.rm(path.join(root, 'slides', id), { recursive: true, force: true });
+    for (const id of expired) {
+      await withDeckLock(id, () => fs.rm(path.join(root, 'slides', id), { recursive: true, force: true }));
+    }
     this.log.info(`[retention] removed ${expired.length} deck(s) older than ${retentionDays} days: ${expired.join(', ')}`);
     // Older builds still contain the removed decks, so they go too.
     if (mode !== 'dev') await this.publisher.publish({ purge: true });

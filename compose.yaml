@@ -7,11 +7,19 @@ services:
     image: slidoo:local
     container_name: slidoo
     restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
     ports:
       - "${OPEN_SLIDE_BIND:-127.0.0.1}:${OPEN_SLIDE_PORT:-8080}:8080"
+    volumes:
+      - slidoo_slides:/app/slides
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 30s
       timeout: 3s
       retries: 3
-      start_period: 5s
+      start_period: 60s
+
+volumes:
+  slidoo_slides:

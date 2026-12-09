@@ -289,6 +289,58 @@ const Statement = ({ children }: { children: React.ReactNode }) => (
   <p style={{ fontFamily: GAMA, fontSize: 38, lineHeight: 1.5, color: INK.body, margin: '44px 0 0', maxWidth: 1400 }}>
     {children}
   </p>
+);
+
+const DataTable = ({ headers, rows }: { headers: string[]; rows: string[][] }) => (
+  <table
+    style={{
+      width: '100%',
+      marginTop: 40,
+      borderCollapse: 'collapse',
+      fontFamily: GAMA,
+      fontSize: 26,
+      lineHeight: 1.4,
+      color: INK.body,
+    }}
+  >
+    <thead>
+      <tr>
+        {headers.map((header, i) => (
+          <th
+            key={i}
+            style={{
+              textAlign: 'left',
+              padding: '18px 24px',
+              fontWeight: 700,
+              color: INK.cardHeading,
+              borderBottom: \`4px solid \${INK.rule}\`,
+              background: INK.cardBg,
+            }}
+          >
+            {header}
+          </th>
+        ))}
+      </tr>
+    </thead>
+    <tbody>
+      {rows.map((row, r) => (
+        <tr key={r}>
+          {row.map((cell, c) => (
+            <td
+              key={c}
+              style={{
+                padding: '16px 24px',
+                borderBottom: \`1px solid \${INK.muted}40\`,
+                verticalAlign: 'top',
+              }}
+            >
+              {cell}
+            </td>
+          ))}
+        </tr>
+      ))}
+    </tbody>
+  </table>
 );`;
 }
 
@@ -370,6 +422,9 @@ ${inner}${body}
       .map((card) => `      <Card heading=${JSON.stringify(card.heading)}>${jsxText(card.body)}</Card>`)
       .join('\n');
     body = `    <CardRow>\n${cards}\n    </CardRow>`;
+  } else if (slide.layout === 'table' && slide.table) {
+    const caption = slide.body ? `\n    <Caption>${jsxText(slide.body)}</Caption>` : '';
+    body = `    <DataTable headers={${JSON.stringify(slide.table.headers)}} rows={${JSON.stringify(slide.table.rows)}} />${caption}`;
   } else if (slide.layout === 'statement') {
     body = `    <Rule />\n    <Statement>${jsxText(slide.body)}</Statement>`;
   } else if (slide.layout === 'figure') {

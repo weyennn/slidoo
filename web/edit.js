@@ -15,6 +15,7 @@ const LAYOUTS = {
   section: 'Pembatas bagian',
   bullets: 'Poin-poin',
   cards: 'Kartu',
+  table: 'Tabel',
   statement: 'Pernyataan',
   figure: 'Gambar',
 };
@@ -42,6 +43,8 @@ let saveTimer = null;
 let firstDirtyAt = 0;
 let uid = 0;
 let toastTimer = null;
+let previewIndex = -1; // -1 = cover, 0..n-1 = slide index
+let previewRaf = 0;
 const blobUrls = new Map();
 
 // ── small helpers ───────────────────────────────────────────────────────────
@@ -70,10 +73,22 @@ function emptyUiSlide(layout = 'bullets') {
     title: '',
     bulletsText: '',
     cards: [{ heading: '', body: '' }, { heading: '', body: '' }, { heading: '', body: '' }],
+    tableHeaders: '',
+    tableRowsText: '',
     body: '',
     notes: '',
     image: 0,
   };
+}
+
+function parseTableUi(slide) {
+  const headers = slide.tableHeaders.split('|').map((c) => c.trim()).filter(Boolean);
+  const rows = slide.tableRowsText
+    .split(/\r?\n/)
+    .map((line) => line.split('|').map((c) => c.trim()))
+    .filter((cells) => cells.some(Boolean));
+  if (headers.length < 2 || rows.length === 0) return null;
+  return { headers, rows };
 }
 
 function toUi(slide) {
@@ -82,6 +97,10 @@ function toUi(slide) {
   ui.title = slide.title ?? '';
   ui.bulletsText = (slide.bullets ?? []).join('\n');
   (slide.cards ?? []).slice(0, 3).forEach((card, i) => (ui.cards[i] = { heading: card.heading, body: card.body }));
+  if (slide.table) {
+    ui.tableHeaders = (slide.table.headers ?? []).join(' | ');
+    ui.tableRowsText = (slide.table.rows ?? []).map((row) => row.join(' | ')).join('\n');
+  }
   ui.body = slide.body ?? '';
   ui.notes = slide.notes ?? '';
   ui.image = slide.image ?? 0;
@@ -99,6 +118,7 @@ function serialize() {
       title: s.title.trim(),
       bullets: lines(s.bulletsText),
       cards: s.cards.filter((c) => c.heading.trim() || c.body.trim()).map((c) => ({ heading: c.heading.trim(), body: c.body.trim() })),
+      table: s.layout === 'table' ? parseTableUi(s) : null,
       body: s.body.trim(),
       notes: s.notes.trim(),
       image: s.layout === 'bullets' || s.layout === 'figure' ? s.image : 0,
@@ -147,6 +167,7 @@ const clearDraft = () => {
 function touch() {
   state.version += 1;
   state.dirty = true;
+  schedulePreview();
   if (state.blocked) return;
   if (!firstDirtyAt) firstDirtyAt = Date.now();
   writeDraft();
@@ -243,15 +264,16 @@ function retryLater(reason) {
 /** The server may change a layout (for example, one bullet becomes a statement). */
 function mergeServerLayouts(outline) {
   if (!outline || outline.slides.length !== state.slides.length) return;
-  let changed = false;
+  const changed = [];
   outline.slides.forEach((saved, i) => {
     const ui = state.slides[i];
     if (ui.title.trim() !== saved.title || ui.layout === saved.layout) return;
     ui.layout = saved.layout;
     ui.image = saved.image;
-    changed = true;
+    changed.push(i);
   });
-  if (changed) renderSlides({ focus: document.activeElement?.id });
+  const activeId = document.activeElement?.id;
+  for (const i of changed) replaceSlideCard(i, { focus: activeId });
 }
 
 let buildTimer = null;
@@ -368,6 +390,202 @@ async function imageUrl(file) {
   return url;
 }
 
+function tableField(slide, id) {
+  const maxCols = limit('tableCols', 4);
+  const maxRows = limit('tableRows', 5);
+  const headerInput = el('input', {
+    id: `${id}-h`,
+    type: 'text',
+    autocomplete: 'off',
+    placeholder: 'Kolom 1 | Kolom 2 | Kolom 3',
+  });
+  headerInput.value = slide.tableHeaders;
+  const rowsInput = el('textarea', {
+    id: `${id}-r`,
+    rows: 4,
+    placeholder: 'Nilai A | Nilai B | Nilai C',
+  });
+  rowsInput.value = slide.tableRowsText;
+  const note = el('p', { class: 'field-count' });
+  const refresh = () => {
+    const parsed = parseTableUi(slide);
+    const cols = slide.tableHeaders.split('|').map((c) => c.trim()).filter(Boolean).length;
+    const rows = slide.tableRowsText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).length;
+    note.textContent = parsed
+      ? `${Math.min(cols, maxCols)} kolom, ${Math.min(rows, maxRows)} baris (maks ${maxCols} kolom x ${maxRows} baris, pisahkan sel dengan |).`
+      : `Minimal 2 kolom header dan 1 baris data (pisahkan sel dengan |).`;
+    note.classList.toggle('over', !parsed || cols > maxCols || rows > maxRows);
+  };
+  headerInput.addEventListener('input', () => {
+    slide.tableHeaders = headerInput.value;
+    refresh();
+    touch();
+  });
+  rowsInput.addEventListener('input', () => {
+    slide.tableRowsText = rowsInput.value;
+    refresh();
+    touch();
+  });
+  refresh();
+  return el(
+    'div',
+    { class: 'slide-fields' },
+    el('div', { class: 'field' }, el('label', { for: `${id}-h`, text: 'Header tabel (pisahkan dengan |)' }), headerInput),
+    el('div', { class: 'field' }, el('label', { for: `${id}-r`, text: 'Baris tabel (satu baris per enter, pisahkan sel dengan |)' }), rowsInput, note),
+  );
+}
+
+// ── live 16:9 preview ───────────────────────────────────────────────────────
+function schedulePreview() {
+  if (previewRaf) return;
+  previewRaf = requestAnimationFrame(() => {
+    previewRaf = 0;
+    renderPreview();
+  });
+}
+
+function setPreviewIndex(next, { scroll = false } = {}) {
+  const max = state.slides.length; // -1 = cover, 0..n-1 = slides, n = closing
+  const clamped = Math.max(-1, Math.min(max, next));
+  if (clamped !== previewIndex) {
+    previewIndex = clamped;
+    renderPreview();
+  }
+  if (scroll) {
+    if (previewIndex === -1) {
+      document.querySelector('.edit-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else if (previewIndex >= 0 && previewIndex < state.slides.length) {
+      $('slides').children[previewIndex]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+}
+
+function renderPreview() {
+  const stage = $('previewStage');
+  if (!stage) return;
+  const totalPages = state.slides.length + 2; // cover + slides + closing
+  stage.dataset.theme = state.themeId || 'ugm-official';
+  stage.className = 'lp-stage';
+
+  $('previewPrev').disabled = previewIndex <= -1;
+  $('previewNext').disabled = previewIndex >= state.slides.length;
+
+  for (const li of $('slides').children) {
+    li.classList.toggle('active-preview', previewIndex >= 0 && previewIndex < state.slides.length && Number(li.dataset.key) === state.slides[previewIndex]?.key);
+  }
+
+  if (previewIndex < 0) {
+    $('previewLabel').textContent = `Sampul (1 / ${totalPages})`;
+    stage.classList.add('lp-cover');
+    stage.replaceChildren(
+      el('div', { class: 'lp-title', text: state.title.trim() || 'Judul deck' }),
+      state.subtitle.trim() ? el('div', { class: 'lp-sub', text: state.subtitle.trim() }) : null,
+    );
+    return;
+  }
+
+  if (previewIndex >= state.slides.length) {
+    $('previewLabel').textContent = `Penutup (${totalPages} / ${totalPages})`;
+    stage.classList.add('lp-cover');
+    stage.replaceChildren(
+      el('div', { class: 'lp-title', text: 'Terima Kasih' }),
+      el('div', { class: 'lp-sub', text: state.title.trim() || 'Judul deck' }),
+    );
+    return;
+  }
+
+  const slide = state.slides[previewIndex];
+  $('previewLabel').textContent = `Slide ${previewIndex + 2} / ${totalPages} (${LAYOUTS[slide.layout] || slide.layout})`;
+  if (slide.layout === 'section') {
+    stage.classList.add('lp-section');
+    stage.replaceChildren(
+      slide.eyebrow.trim() ? el('div', { class: 'lp-eyebrow', text: slide.eyebrow.trim() }) : null,
+      el('div', { class: 'lp-title', text: slide.title.trim() || 'Judul bagian' }),
+      slide.body.trim() ? el('div', { class: 'lp-sub', text: slide.body.trim() }) : null,
+    );
+    return;
+  }
+
+  const children = [
+    slide.eyebrow.trim() ? el('div', { class: 'lp-eyebrow', text: slide.eyebrow.trim() }) : null,
+    el('div', { class: 'lp-title', text: slide.title.trim() || 'Judul slide' }),
+  ];
+
+  const makeImg = (imageNum) => {
+    const file = state.images[imageNum];
+    if (!file) return null;
+    const img = el('img', { alt: `Gambar ${imageNum}` });
+    if (blobUrls.has(file)) {
+      img.src = blobUrls.get(file);
+    } else {
+      imageUrl(file).then((url) => {
+        if (url) img.src = url;
+      });
+    }
+    return el('div', { class: 'lp-img-wrap' }, img);
+  };
+
+  if (slide.layout === 'agenda') {
+    const list = el(
+      'ol',
+      { class: 'lp-list lp-agenda' },
+      ...lines(slide.bulletsText)
+        .slice(0, limit('agendaItems', 8))
+        .map((item, i) => el('li', {}, el('span', { class: 'lp-num', text: String(i + 1).padStart(2, '0') }), el('span', { text: item }))),
+    );
+    children.push(list);
+  } else if (slide.layout === 'cards') {
+    const cards = slide.cards.filter((c) => c.heading.trim() || c.body.trim()).slice(0, 3);
+    children.push(
+      el(
+        'div',
+        { class: 'lp-cards' },
+        ...cards.map((c) =>
+          el('div', { class: 'lp-card' }, el('div', { class: 'lp-card-h', text: c.heading.trim() || 'Kartu' }), el('div', { text: c.body.trim() })),
+        ),
+      ),
+    );
+  } else if (slide.layout === 'table') {
+    const parsed = parseTableUi(slide);
+    if (parsed) {
+      const cols = Math.min(parsed.headers.length, limit('tableCols', 4));
+      const tbl = el(
+        'table',
+        { class: 'lp-table' },
+        el('thead', {}, el('tr', {}, ...parsed.headers.slice(0, cols).map((h) => el('th', { text: h })))),
+        el(
+          'tbody',
+          {},
+          ...parsed.rows
+            .slice(0, limit('tableRows', 5))
+            .map((r) => el('tr', {}, ...Array.from({ length: cols }, (_, i) => el('td', { text: r[i] || '' })))),
+        ),
+      );
+      children.push(tbl);
+    }
+    if (slide.body.trim()) children.push(el('div', { class: 'lp-cap', text: slide.body.trim() }));
+  } else if (slide.layout === 'statement') {
+    children.push(el('div', { class: 'lp-rule' }), el('div', { class: 'lp-statement', text: slide.body.trim() }));
+  } else if (slide.layout === 'figure') {
+    const imgWrap = makeImg(slide.image);
+    if (imgWrap) children.push(imgWrap);
+    if (slide.body.trim()) children.push(el('div', { class: 'lp-cap', text: slide.body.trim() }));
+  } else {
+    const list = el(
+      'ul',
+      { class: 'lp-list' },
+      ...lines(slide.bulletsText)
+        .slice(0, limit('bullets', 5))
+        .map((item) => el('li', {}, el('span', { class: 'lp-dot' }), el('span', { text: item }))),
+    );
+    const imgWrap = slide.image ? makeImg(slide.image) : null;
+    if (imgWrap) children.push(el('div', { class: 'lp-split' }, list, imgWrap));
+    else children.push(list);
+  }
+
+  stage.replaceChildren(...children.filter(Boolean));
+}
+
 function slideCard(slide, index) {
   const p = `s${slide.key}`;
   const total = state.slides.length;
@@ -385,7 +603,7 @@ function slideCard(slide, index) {
   layoutSelect.addEventListener('change', () => {
     slide.layout = layoutSelect.value;
     touch();
-    renderSlides({ focus: `${p}-layout` });
+    replaceSlideCard(index, { focus: `${p}-layout` });
   });
   layoutSelect.id = `${p}-layout`;
 
@@ -415,6 +633,10 @@ function slideCard(slide, index) {
     fields.push(pictureField(slide, index, `${p}-image`));
     fields.push(textField('Keterangan gambar (opsional)', slide.body, { id: `${p}-body`, max: limit('caption', 140), onInput: (v) => ((slide.body = v), touch()) }));
   }
+  if (slide.layout === 'table') {
+    fields.push(tableField(slide, `${p}-table`));
+    fields.push(textField('Keterangan tabel (opsional)', slide.body, { id: `${p}-body`, max: limit('caption', 140), onInput: (v) => ((slide.body = v), touch()) }));
+  }
   if (slide.layout === 'cards') {
     slide.cards.forEach((card, i) => {
       fields.push(
@@ -440,7 +662,14 @@ function slideCard(slide, index) {
 
   return el(
     'li',
-    { class: 'slide-card', 'data-key': slide.key },
+    {
+      class: 'slide-card',
+      'data-key': slide.key,
+      onfocusin: () => setPreviewIndex(index),
+      onclick: (event) => {
+        if (!event.target.closest('.icon-btn')) setPreviewIndex(index);
+      },
+    },
     el(
       'div',
       { class: 'slide-head' },
@@ -455,8 +684,19 @@ function slideCard(slide, index) {
   );
 }
 
+function replaceSlideCard(index, { focus } = {}) {
+  const list = $('slides');
+  const existing = list.children[index];
+  const slide = state.slides[index];
+  if (!existing || !slide) return renderSlides({ focus });
+  existing.replaceWith(slideCard(slide, index));
+  renderPreview();
+  if (focus) $(focus)?.focus();
+}
+
 function renderSlides({ focus } = {}) {
   $('slides').replaceChildren(...state.slides.map(slideCard));
+  renderPreview();
   if (focus) $(focus)?.focus();
 }
 
@@ -520,6 +760,7 @@ function fillDeck(data, { draft } = {}) {
 
 // ── loading ─────────────────────────────────────────────────────────────────
 function askToken(error) {
+  if ($('loading')) $('loading').hidden = true;
   $('editor').hidden = true;
   $('gate').hidden = false;
   $('gateError').hidden = !error;
@@ -529,6 +770,7 @@ function askToken(error) {
 }
 
 function fatal(message) {
+  if ($('loading')) $('loading').hidden = true;
   $('editor').hidden = true;
   $('gate').hidden = true;
   $('fatal').textContent = message;
@@ -537,6 +779,7 @@ function fatal(message) {
 }
 
 async function load() {
+  if ($('loading')) $('loading').hidden = false;
   if (!/^[a-z0-9-]+$/.test(deckId)) return fatal('Alamat ini tidak menyebut deck yang mau diedit. Buka halaman edit dari daftar deck atau dari hasil unggahan.');
   try {
     config = { ...config, ...(await (await fetch('api/config', { cache: 'no-store' })).json()) };
@@ -544,7 +787,10 @@ async function load() {
     return fatal('Server Slidoo tidak bisa dihubungi. Muat ulang halaman ini setelah server berjalan.');
   }
   config.limits = { ...config.limits, maxSlides: (config.maxPages ?? 20) - 2 };
-  if (config.homeUrl) $('homeLink').href = config.homeUrl;
+  if (config.homeUrl) {
+    $('homeLink').href = config.homeUrl;
+    if ($('brandLink')) $('brandLink').href = config.homeUrl;
+  }
   $('openDeck').href = `${config.homeUrl}s/${deckId}`;
   if (config.authRequired && !token) return askToken();
 
@@ -558,6 +804,7 @@ async function load() {
   const body = await response.json().catch(() => null);
   if (!response.ok) return fatal(body?.error?.message || `Deck tidak bisa dimuat (HTTP ${response.status}).`);
 
+  if ($('loading')) $('loading').hidden = true;
   $('gate').hidden = true;
   $('fatal').hidden = true;
   $('editor').hidden = false;
@@ -584,19 +831,85 @@ async function load() {
 }
 
 // ── wiring ──────────────────────────────────────────────────────────────────
+$('deckTitle').addEventListener('focus', () => setPreviewIndex(-1));
+$('deckSubtitle').addEventListener('focus', () => setPreviewIndex(-1));
 $('deckTitle').addEventListener('input', (e) => ((state.title = e.target.value), touch()));
 $('deckSubtitle').addEventListener('input', (e) => ((state.subtitle = e.target.value), touch()));
 $('deckTheme').addEventListener('change', (e) => ((state.themeId = e.target.value), touch()));
+$('previewPrev').addEventListener('click', () => setPreviewIndex(previewIndex - 1, { scroll: true }));
+$('previewNext').addEventListener('click', () => setPreviewIndex(previewIndex + 1, { scroll: true }));
 $('addSlide').addEventListener('click', addSlide);
+
+$('duplicate').addEventListener('click', async () => {
+  const btn = $('duplicate');
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Menduplikat...';
+  try {
+    const res = await fetch(`api/decks/${encodeURIComponent(deckId)}/duplicate`, {
+      method: 'POST',
+      headers: headers(),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      showBanner(body?.error?.message || `Gagal menduplikat deck (HTTP ${res.status}).`);
+      return;
+    }
+    location.href = `edit?deck=${encodeURIComponent(body.id)}`;
+  } catch {
+    showBanner('Koneksi bermasalah saat menduplikat deck.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+});
+
+$('printPdf').addEventListener('click', async () => {
+  const btn = $('printPdf');
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Menyiapkan PDF...';
+  try {
+    if (state.dirty && !state.blocked) await save();
+    const res = await fetch(`api/decks/${encodeURIComponent(deckId)}/print`, { headers: headers(), cache: 'no-store' });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      showBanner(body?.error?.message || `Gagal membuat halaman cetak (HTTP ${res.status}).`);
+      return;
+    }
+    const html = await res.text();
+    const url = URL.createObjectURL(new Blob([html], { type: 'text/html; charset=utf-8' }));
+    window.open(url, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch {
+    showBanner('Koneksi bermasalah saat menyiapkan halaman cetak.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+});
 $('restore').addEventListener('click', () => {
-  if (!state.initial || !confirm('Kembalikan semua teks ke versi saat halaman ini dibuka? Perubahan sesudahnya akan hilang.')) return;
-  state.title = state.initial.title;
-  state.subtitle = state.initial.subtitle ?? '';
-  state.slides = state.initial.slides.map(toUi);
-  $('deckTitle').value = state.title;
-  $('deckSubtitle').value = state.subtitle;
-  renderSlides();
-  touch();
+  if (!state.initial) return;
+  showBanner(
+    'Kembalikan semua teks ke versi saat halaman ini dibuka? Perubahan sesudahnya akan hilang.',
+    [
+      {
+        label: 'Ya, kembalikan',
+        onClick: () => {
+          state.title = state.initial.title;
+          state.subtitle = state.initial.subtitle ?? '';
+          state.slides = state.initial.slides.map(toUi);
+          $('deckTitle').value = state.title;
+          $('deckSubtitle').value = state.subtitle;
+          hideBanner();
+          renderSlides();
+          touch();
+        },
+      },
+      { label: 'Batal', onClick: hideBanner },
+    ],
+    'info',
+  );
 });
 $('gate').addEventListener('submit', (event) => {
   event.preventDefault();

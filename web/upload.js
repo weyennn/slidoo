@@ -115,7 +115,7 @@ function updatePreview() {
 function updatePrivacyNote() {
   const parts = [
     settings.documentReader
-      ? 'File PDF dan DOCX dikirim ke layanan pembaca dokumen (Doclingo) untuk dibaca, termasuk gambar dan tabelnya. Salinan di layanan itu dihapus setelah selesai dibaca. Gambar yang dipakai disimpan di deck.'
+      ? 'File PDF dan DOCX dikirim ke layanan pembaca dokumen (Doclingo) untuk dibaca, termasuk gambar dan tabelnya. Slidoo meminta penghapusan salinan di layanan itu setelah selesai dibaca. Gambar yang dipakai disimpan di deck.'
       : '',
     settings.ai
       ? 'Dokumenmu hanya diproses di memori server dan tidak disimpan sebagai file. Teksnya dikirim ke layanan AI untuk menyusun kerangka slide, dan deck yang disusun AI diberi catatan di bagian bawah halamannya.'
@@ -280,14 +280,15 @@ function upload(file, params, token) {
   });
 }
 
-async function followJob(jobId) {
+async function followJob(jobId, token = '') {
   let misses = 0;
   let stage = 'extracting';
+  const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
   for (;;) {
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     let job;
     try {
-      const response = await fetch(`api/jobs/${jobId}`, { cache: 'no-store' });
+      const response = await fetch(`api/jobs/${jobId}`, { cache: 'no-store', headers: authHeaders });
       const body = await response.json();
       if (!response.ok) return fail(stage, messageFrom(body, 'Server tidak mengenali pekerjaan ini. Unggah ulang dokumennya.'));
       job = body;
@@ -329,15 +330,27 @@ form.addEventListener('submit', async (event) => {
 
   busy = true;
   showProgressView();
-  const params = new URLSearchParams({ theme: form.elements.theme.value, pages: $('pages').value, lang: $('lang').value });
+  const params = new URLSearchParams({
+    theme: form.elements.theme.value,
+    pages: $('pages').value,
+    lang: $('lang').value,
+    style: $('style').value,
+  });
   const title = $('title').value.trim();
   if (title) params.set('title', title);
 
   try {
     const jobId = await upload(selectedFile, params, token);
+    if (token) {
+      try {
+        sessionStorage.setItem('slidoo-token', token);
+      } catch {
+        // storage unavailable
+      }
+    }
     setUploadProgress(1);
     showStep('extracting');
-    await followJob(jobId);
+    await followJob(jobId, token);
   } catch (error) {
     fail('uploading', error.message);
   }
@@ -361,8 +374,19 @@ async function start() {
   $('fileHelp').textContent = `${formatList(labels)}. Maksimal ${formatSize(settings.maxUploadBytes)}.`;
   fileInput.accept = settings.formats.map((f) => `.${f.ext}`).join(',');
   if (settings.maxTitleLength) $('title').maxLength = settings.maxTitleLength;
-  if (settings.homeUrl) $('homeLink').href = settings.homeUrl;
+  if (settings.homeUrl) {
+    $('homeLink').href = settings.homeUrl;
+    if ($('brandLink')) $('brandLink').href = settings.homeUrl;
+  }
   $('tokenField').hidden = !settings.authRequired;
+  if (settings.authRequired && !$('token').value) {
+    try {
+      const saved = sessionStorage.getItem('slidoo-token');
+      if (saved) $('token').value = saved;
+    } catch {
+      // ignore
+    }
+  }
   updatePreview();
   if (online) updatePrivacyNote();
   if (online && !settings.ai) {

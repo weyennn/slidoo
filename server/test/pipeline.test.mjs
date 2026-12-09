@@ -3,7 +3,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { describeAiError, userPrompt } from '../src/ai.mjs';
 import { ROOT } from '../src/config.mjs';
+import { imageSize } from '../src/docling.mjs';
 import { loadThemePrelude, renderDeck, slugify, themeIds } from '../src/deck.mjs';
 import { UserError } from '../src/errors.mjs';
 import { extractDocument, linesToBlocks, markdownToBlocks } from '../src/extract.mjs';
@@ -161,4 +163,74 @@ test('every theme renders a deck with document text escaped for JSX', async () =
 test('slugify produces ids the framework accepts', () => {
   assert.equal(slugify('Pemodelan Topik: Berita & Politik (2026)'), 'pemodelan-topik-berita-politik-2026');
   assert.equal(slugify('日本語'), '');
+});
+
+test('table layout normalizes, falls back when invalid, and renders on all themes', async () => {
+  const outline = normalizeOutline(
+    {
+      title: 'Ringkasan Kinerja',
+      slides: [
+        {
+          layout: 'table',
+          eyebrow: 'Hasil',
+          title: 'Perbandingan Metode',
+          table: {
+            headers: ['Metode', 'Akurasi', 'Waktu'],
+            rows: [
+              ['Baseline', '82%', '1.2 dtk'],
+              ['Model Baru', '91%', '0.8 dtk'],
+            ],
+          },
+          body: 'Sumber: Uji internal 2026.',
+        },
+        {
+          layout: 'table',
+          title: 'Tabel Tidak Valid',
+          table: { headers: ['Satu'], rows: [] },
+          body: 'Tetap jadi pernyataan.',
+        },
+      ],
+    },
+    { pages: 6, fallbackTitle: 'x' },
+  );
+  assert.equal(outline.slides[0].layout, 'table');
+  assert.deepEqual(outline.slides[0].table.headers, ['Metode', 'Akurasi', 'Waktu']);
+  assert.equal(outline.slides[0].table.rows.length, 2);
+  assert.equal(outline.slides[1].layout, 'statement');
+
+  for (const themeId of themeIds) {
+    const prelude = await loadThemePrelude(ROOT, themeId);
+    const code = renderDeck(outline, { slideId: 'tbl-abc123', themeId, prelude, createdAt: '2026-01-01T00:00:00.000Z', source: 't.md' });
+    assert.ok(code.includes('const DataTable'), `${themeId} defines DataTable`);
+    assert.ok(code.includes('<DataTable headers={["Metode","Akurasi","Waktu"]}'), `${themeId} renders DataTable`);
+    assert.ok(code.includes('<Caption>Sumber: Uji internal 2026.</Caption>'));
+  }
+});
+
+test('userPrompt includes style guidance when requested', () => {
+  const academic = userPrompt({ text: 'Isi', filename: 'a.pdf', pages: 8, title: '', truncated: false, lang: 'id', style: 'academic' });
+  assert.match(academic, /Academic \/ Seminar/);
+  const executive = userPrompt({ text: 'Isi', filename: 'a.pdf', pages: 8, title: '', truncated: false, lang: 'id', style: 'executive' });
+  assert.match(executive, /Executive Briefing/);
+  const standard = userPrompt({ text: 'Isi', filename: 'a.pdf', pages: 8, title: '', truncated: false, lang: 'id', style: 'standard' });
+  assert.doesNotMatch(standard, /Presentation style:/);
+});
+
+test('backend hardening: corrupt JPEG imageSize, Markdown table preservation, AI timeout error', () => {
+  // Corrupt JPEG with 0-length segment must not throw or hang
+  const corruptJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00, 0xff, 0xd9]);
+  assert.equal(imageSize(corruptJpeg), null);
+  // Valid minimal SOF0 JPEG header (width=320, height=240)
+  const validJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0xf0, 0x01, 0x40, 0x01, 0x01, 0x11, 0x00]);
+  assert.deepEqual(imageSize(validJpeg), { width: 320, height: 240 });
+
+  // Markdown table rows stay pipe-delimited without em dashes
+  const blocks = markdownToBlocks('| Metode | Akurasi |\n| --- | --- |\n| A | 90% |');
+  assert.equal(blocks[0].text, '| Metode | Akurasi |');
+  assert.equal(blocks[1].text, '| A | 90% |');
+
+  // Timeout error description
+  const err = new Error('aborted');
+  err.name = 'TimeoutError';
+  assert.match(describeAiError(err), /waktu tunggu/);
 });
