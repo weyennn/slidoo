@@ -236,6 +236,8 @@ test('backend hardening: corrupt JPEG imageSize, Markdown table preservation, AI
 });
 
 test('system prompt carries the structure, picture and self-check rules', () => {
+  assert.match(SYSTEM_PROMPT, /Storyline\. Before writing/);
+  assert.match(SYSTEM_PROMPT, /Content quality\. Make each bullet specific/);
   assert.match(SYSTEM_PROMPT, /Deck structure\. Follow this order/);
   assert.match(SYSTEM_PROMPT, /Pictures\. A picture fits a slide only when/);
   assert.match(SYSTEM_PROMPT, /at most one picture per slide/);
