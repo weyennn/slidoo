@@ -242,6 +242,6 @@ test('system prompt carries the structure, picture and self-check rules', () => 
   assert.match(SYSTEM_PROMPT, /Pictures\. A picture fits a slide only when/);
   assert.match(SYSTEM_PROMPT, /at most one picture per slide/);
   assert.match(SYSTEM_PROMPT, /Never attach a picture to "agenda", "section", "cards" or "table"/);
-  assert.match(SYSTEM_PROMPT, /Before you answer, check that every limit is respected/);
+  assert.match(SYSTEM_PROMPT, /Before you answer, check that: every limit is respected/);
   assert.doesNotMatch(SYSTEM_PROMPT, /\$\{|undefined/);
 });
