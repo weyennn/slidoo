@@ -110,9 +110,10 @@ const MANAGE_PANEL = (base) => `
       button.addEventListener('click', async (event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (!confirm('Hapus deck "' + id + '"? Tindakan ini tidak bisa dibatalkan.')) return;
+        if (!(await askDelete(id))) return;
         button.disabled = true;
         removed.add(id);
+        setTimeout(() => checkSite(true), 800);
         sweep();
         try {
           const response = await fetch(base + 'api/decks/' + encodeURIComponent(id), {
@@ -149,6 +150,117 @@ const MANAGE_PANEL = (base) => `
     document.body.append(layer);
     const buttons = new Map();
     const removed = new Set();
+    // Reload on its own when this person's decks changed on the server, once the site is rebuilt.
+    let siteMark = null;
+    let siteTimer = 0;
+    function checkSite(soon) {
+      clearTimeout(siteTimer);
+      if (!onHome() || document.hidden) return;
+      fetch(base + 'api/site', { credentials: 'same-origin', cache: 'no-store' })
+        .then((reply) => (reply.ok ? reply.json() : null))
+        .then((site) => {
+          if (!site) return;
+          if (siteMark === null) siteMark = site.signature;
+          const changed = site.signature !== siteMark;
+          if (changed && !site.busy) {
+            location.reload();
+            return;
+          }
+          siteTimer = setTimeout(() => checkSite(), changed || soon ? 1000 : 15000);
+        })
+        .catch(() => {
+          siteTimer = setTimeout(() => checkSite(), 15000);
+        });
+    }
+    document.addEventListener('visibilitychange', () => checkSite());
+    setTimeout(() => checkSite(), 0);
+    function refreshOwned() {
+      fetch(base + 'api/decks', { credentials: 'same-origin' })
+        .then((reply) => (reply.ok ? reply.json() : null))
+        .then((data) => {
+          if (!data || !Array.isArray(data.owned)) return;
+          owned = new Set(data.owned);
+          sweep();
+        })
+        .catch(() => {});
+    }
+    // The list scrolls inside its own panel, so a card can be laid out but out of sight.
+    function frameOf(node) {
+      for (let el = node.parentElement; el && el !== document.body; el = el.parentElement) {
+        const flow = getComputedStyle(el).overflowY;
+        if (flow === 'auto' || flow === 'scroll') return el.getBoundingClientRect();
+      }
+      return { top: 0, bottom: innerHeight };
+    }
+    function titleOf(id) {
+      let best = '';
+      for (const link of document.querySelectorAll('#root a[href*="/s/"]')) {
+        if (deckIdFromLink(link) !== id) continue;
+        const text = (link.textContent || '').trim();
+        if (text.length > best.length && text.length <= 120) best = text;
+      }
+      return best || id;
+    }
+    // An in-page dialog instead of the browser's own confirm box.
+    function askDelete(id) {
+      return new Promise((resolve) => {
+        const veil = document.createElement('div');
+        veil.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(14,40,65,.45);';
+        const box = document.createElement('div');
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-modal', 'true');
+        box.setAttribute('aria-labelledby', 'slidoo-ask-title');
+        box.style.cssText = 'width:100%;max-width:420px;padding:24px;border-radius:16px;background:#fff;color:#0e2841;font:400 15px/1.5 Arial,Helvetica,sans-serif;box-shadow:0 24px 60px rgba(14,40,65,.3);';
+        const heading = document.createElement('h2');
+        heading.id = 'slidoo-ask-title';
+        heading.textContent = 'Hapus deck ini?';
+        heading.style.cssText = 'margin:0 0 8px;font-size:18px;font-weight:700;';
+        const name = document.createElement('p');
+        name.textContent = titleOf(id);
+        name.style.cssText = 'margin:0 0 6px;font-weight:700;overflow-wrap:anywhere;';
+        const note = document.createElement('p');
+        note.textContent = 'Deck yang dihapus tidak bisa dikembalikan.';
+        note.style.cssText = 'margin:0 0 20px;color:#5a6b7c;';
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;justify-content:flex-end;gap:10px;';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.textContent = 'Batal';
+        cancel.style.cssText = 'padding:10px 18px;border-radius:999px;border:1px solid #c8d7e2;background:#fff;color:#01416b;font:700 14px/1 Arial,sans-serif;cursor:pointer;';
+        const go = document.createElement('button');
+        go.type = 'button';
+        go.textContent = 'Hapus';
+        go.style.cssText = 'padding:10px 18px;border-radius:999px;border:1px solid #b3261e;background:#b3261e;color:#fff;font:700 14px/1 Arial,sans-serif;cursor:pointer;';
+        row.append(cancel, go);
+        box.append(heading, name, note, row);
+        veil.append(box);
+        const previous = document.activeElement;
+        function close(answer) {
+          document.removeEventListener('keydown', onKey, true);
+          veil.remove();
+          if (previous && previous.focus) previous.focus();
+          resolve(answer);
+        }
+        function onKey(event) {
+          // Keep the slide app's own shortcuts quiet while the dialog is open.
+          event.stopPropagation();
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            close(false);
+          } else if (event.key === 'Tab') {
+            event.preventDefault();
+            (document.activeElement === cancel ? go : cancel).focus();
+          }
+        }
+        cancel.addEventListener('click', () => close(false));
+        go.addEventListener('click', () => close(true));
+        veil.addEventListener('click', (event) => { if (event.target === veil) close(false); });
+        document.addEventListener('keydown', onKey, true);
+        document.body.append(veil);
+        cancel.focus();
+      });
+    }
+    setInterval(() => { if (!document.hidden) schedule(); }, 400);
     // Only decks this person owns get a delete button.
     let owned = null;
     fetch(base + 'api/decks', { credentials: 'same-origin' })
@@ -183,7 +295,8 @@ const MANAGE_PANEL = (base) => `
           layer.append(button);
         }
         const rect = card.getBoundingClientRect();
-        const visible = rect.width > 0 && rect.bottom > 0 && rect.top < innerHeight;
+        const frame = frameOf(card);
+        const visible = rect.width > 0 && rect.top + 8 >= frame.top && rect.top + 40 <= frame.bottom;
         button.style.display = visible ? '' : 'none';
         button.style.left = (rect.right - 44) + 'px';
         button.style.top = (rect.top + 8) + 'px';
@@ -199,12 +312,12 @@ const MANAGE_PANEL = (base) => `
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; tick(); });
     };
-    addEventListener('scroll', schedule, { passive: true });
+    document.addEventListener('scroll', schedule, { passive: true, capture: true });
     addEventListener('resize', schedule);
 
     const onHome = () => location.pathname.replace(/\\/?$/, '/') === base;
     function tick() {
-      if (onHome()) { layer.hidden = false; sweep(); } else { layer.hidden = true; hideSignin(); }
+      if (onHome()) { if (layer.hidden) { refreshOwned(); checkSite(); } layer.hidden = false; sweep(); } else { layer.hidden = true; hideSignin(); }
     }
     tick();
     let tickQueued = false;
@@ -686,7 +799,8 @@ export class Publisher {
   async #brand(outDir) {
     const file = path.join(outDir, 'index.html');
     let html = await fs.readFile(file, 'utf8');
-    html = html.replace('<title>open-slide</title>', '<title>Slidoo</title>');
+    html = html.replace(/<link rel="icon" href="([^"]*)assets\/favicon-[^"]*"[^>]*>/, '<link rel="icon" type="image/svg+xml" href="$1slidoo-icon.svg" />');
+    html = html.replace('<title>open-slide</title>', '<title>Slidoo</title><script>(function(){try{if(!localStorage.getItem("slidoo-theme-v1")){localStorage.setItem("theme","light");localStorage.setItem("slidoo-theme-v1","1");}}catch(e){}})();</script><script>(function(){function fix(){var imgs=document.querySelectorAll("img[src*=open-slide-],img[data-slidoo-logo]");for(var i=0;i<imgs.length;i++){var s=imgs[i].getAttribute("src")||"";var k=s.indexOf("assets/open-slide-");if(k>=0){imgs[i].setAttribute("data-slidoo-logo","1");imgs[i].removeAttribute("srcset");imgs[i].setAttribute("src",s.slice(0,k)+"slidoo-icon.svg");}var box=imgs[i].parentElement;if(!box)continue;if(box.parentElement)box=box.parentElement;var w=document.createTreeWalker(box,NodeFilter.SHOW_TEXT);var n;while((n=w.nextNode())){if(n.nodeValue.trim()==="open-slide")n.nodeValue="Slidoo";}}}setInterval(fix,500);document.addEventListener("DOMContentLoaded",fix);})();</script>');
     html = html.replace('</body>', `${UPLOAD_LINK(this.config.base)}${CHAT_PANEL(this.config.base)}${MANAGE_PANEL(this.config.base)}</body>`);
     await fs.writeFile(file, html, 'utf8');
   }

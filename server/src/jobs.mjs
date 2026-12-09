@@ -88,8 +88,8 @@ export class JobRunner {
         }
       }
       outline ??= heuristicOutline(doc, { pages, title });
-      const { figureSlides } = await import('./figures.mjs');
-      outline.slides.push(...(await figureSlides(doc, { config })));
+      const { figureSlides, placeFigures } = await import('./figures.mjs');
+      placeFigures(outline, doc, await figureSlides(doc, { config }));
       job.pages = outline.slides.length + 2;
 
       job.stage = 'writing';
@@ -113,6 +113,14 @@ export class JobRunner {
       job.deckUrl = `${config.appUrl}s/${job.deckId}`;
       job.stage = 'done';
       job.status = 'done';
+      try {
+        const { openStore } = await import('./db.mjs');
+        const store = openStore(config.root);
+        await store.syncDecks(config.root);
+        store.record(owner, 'unggah', job.deckId, filename);
+      } catch (error) {
+        this.log.warn('[job ' + job.id + '] index update failed: ' + (error && error.message));
+      }
       this.log.info(`[job ${job.id}] ${filename} → slides/${job.deckId} (${job.pages} pages, ai=${job.usedAi})`);
     } catch (error) {
       job.status = 'error';

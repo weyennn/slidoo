@@ -50,6 +50,9 @@ const CONTENT_TYPES = {
 
 // The upload page loads only its own script, stylesheet and fonts.
 const UPLOAD_CSP = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+// Ikon Slidoo. Logo dan favicon open-slide bawaan dijawab dengan ikon ini juga.
+const SLIDOO_ICON = (await import('node:fs')).readFileSync(new URL('../../web/slidoo-icon.svg', import.meta.url));
+const SLIDOO_ICON_RE = /^(?:slidoo-icon\.svg|favicon\.ico|assets\/(?:open-slide|favicon)-[\w-]+\.(?:png|ico))$/;
 const UPLOAD_FILES = { upload: 'upload.html', 'upload.css': 'upload.css', 'upload.js': 'upload.js' };
 
 function sendJson(res, status, body, headers = {}) {
@@ -242,6 +245,12 @@ export function createApp(config, log = console) {
 
     // The deck belongs to whoever uploaded it; without auth there is no owner
     // and the deck stays shared.
+    // A daily cap per person, kept in the database so it survives a restart.
+    const uploader = currentUser(req)?.email;
+    if (uploader) {
+      const { openStore } = await import('./db.mjs');
+      openStore(config.root).take(uploader, 'unggah', Number(process.env.SLIDOO_DAILY_UPLOADS ?? 20) || 0);
+    }
     const jobId = jobs.submit({ buffer, filename, themeId, pages, title, owner: currentUser(req)?.email ?? null });
     sendJson(res, 202, { jobId });
   }
@@ -281,9 +290,18 @@ export function createApp(config, log = console) {
     await removeDeck(config.root, id);
     log.info(`[deck] removed slides/${id}`);
     try {
+      const { openStore } = await import('./db.mjs');
+      const store = openStore(config.root);
+      await store.syncDecks(config.root);
+      store.record(currentUser(req)?.email, 'hapus', id);
+    } catch (error) {
+      log.warn('[deck] index update failed: ' + (error && error.message));
+    }
+    try {
       // The deck is already gone; rebuild in the background so the answer need not wait.
       publisher.version = (publisher.version ?? 0) + 1;
-      publisher.publish().catch((error) => log.error('[delete] rebuild failed:', error));
+      publisher.pending = (publisher.pending ?? 0) + 1;
+      publisher.publish().catch((error) => log.error('[delete] rebuild failed:', error)).finally(() => { publisher.pending -= 1; });
     } catch (error) {
       // The deck is gone either way; report that the site could not be rebuilt
       // instead of pretending the removal failed.
@@ -321,6 +339,7 @@ const LOGIN_PORTAL = (base) => `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Masuk - Slidoo</title>
+<link rel="icon" type="image/svg+xml" href="${base}slidoo-icon.svg">
 <style>
   *,::before,::after{box-sizing:border-box}
   :root{
@@ -370,7 +389,7 @@ const LOGIN_PORTAL = (base) => `<!doctype html>
 </head>
 <body>
   <main class="card">
-    <img class="logo" src="${base}assets/open-slide-Cht8A6Cm.png" alt="" aria-hidden="true">
+    <img class="logo" src="${base}slidoo-icon.svg" alt="" aria-hidden="true">
     <h1>Masuk ke Slidoo</h1>
     <p class="sub">Buat dan kelola slide dari dokumen Anda dengan akun Google UGM.</p>
     <a class="go" href="${base}api/auth/login?next=${encodeURIComponent(base)}">
@@ -637,6 +656,11 @@ function deckIdFromAsset(decoded) {
 
     if (relative.startsWith('api/auth/')) return handleAuth(req, res, url, relative);
 
+    if (SLIDOO_ICON_RE.test(relative)) {
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Content-Length': SLIDOO_ICON.length, 'Cache-Control': 'public, max-age=3600' });
+      return res.end(req.method === 'HEAD' ? undefined : SLIDOO_ICON);
+    }
+
     // slidoo-login-portal-gate
     // Portal masuk untuk seluruh aplikasi. Aset statis tetap terbuka supaya
     // halaman ini sendiri bisa tampil; API auth sudah ditangani di atas.
@@ -693,6 +717,23 @@ function deckIdFromAsset(decoded) {
       }
       return sendJson(res, 405, { error: { code: 'method_not_allowed', message: 'Metode tidak didukung.' } });
     }
+    if (relative === 'api/site') {
+      // A fingerprint of this person's decks, so an open page can tell when to reload.
+      const user = requireUser(req);
+      const { createHash } = await import('node:crypto');
+      const stamps = [];
+      for (const id of await listDecks(config.root, { email: user.email })) {
+        let changed = 0;
+        try {
+          changed = Math.round((await fs.stat(path.join(config.root, 'slides', id, 'index.tsx'))).mtimeMs);
+        } catch {
+          changed = 0;
+        }
+        stamps.push(id + ':' + changed);
+      }
+      const signature = createHash('sha256').update(stamps.sort().join('|')).digest('hex').slice(0, 16);
+      return sendJson(res, 200, { signature, busy: (publisher.pending ?? 0) > 0 });
+    }
     if (relative === 'api/decks') {
       if (req.method === 'POST') {
         requireUser(req);
@@ -719,7 +760,12 @@ function deckIdFromAsset(decoded) {
       const deps = { root: config.root, email: user.email, config, publish: () => publisher.publish() };
       if (deckAction[2] === 'undo') return sendJson(res, 200, await undoDeck(config.root, { ...deps, id: deckAction[1] }));
       const body = await readJsonBody(req);
-      return sendJson(res, 200, await editDeck(config.root, { ...deps, id: deckAction[1], instruction: body.instruction }));
+      const { openStore } = await import('./db.mjs');
+      const store = openStore(config.root);
+      store.take(user.email, 'sunting', Number(process.env.SLIDOO_DAILY_EDITS ?? 40) || 0);
+      const edited = await editDeck(config.root, { ...deps, id: deckAction[1], instruction: body.instruction });
+      store.record(user.email, 'sunting', deckAction[1]);
+      return sendJson(res, 200, edited);
     }
     if (relative.startsWith('api/decks/')) {
       if (req.method !== 'DELETE') {
@@ -792,6 +838,12 @@ function deckIdFromAsset(decoded) {
     /** Build the site once so there is something to serve (production only). */
     async prepare() {
       if (config.mode !== 'dev') await publisher.publish();
+      try {
+        const { openStore } = await import('./db.mjs');
+        await openStore(config.root).syncDecks(config.root);
+      } catch (error) {
+        log.warn('[db] initial index failed: ' + (error && error.message));
+      }
     },
   };
 }

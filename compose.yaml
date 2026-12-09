@@ -25,6 +25,7 @@ services:
       # undo history of chat edits. Builds are regenerated, so they stay inside.
       - ./.slidoo/themes:/app/.slidoo/themes
       - ./.slidoo/history:/app/.slidoo/history
+      - ./.slidoo/data:/app/.slidoo/data
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 30s
