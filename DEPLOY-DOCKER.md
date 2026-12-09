@@ -1,6 +1,6 @@
 # Slidoo Docker deployment
 
-Slidoo runs as one Node process (`server/src/index.mjs`). It builds the deck site at start-up, then serves the decks, the upload page at `/upload`, and its API. No database is required. Uploaded documents become files under `slides/`, which Docker Compose persists in the `slidoo_slides` named volume across container recreations.
+Slidoo runs as one Node process (`server/src/index.mjs`). It builds the deck site at start-up, then serves the decks, the upload page at `/upload`, and its API. No database is required. Uploaded documents become files under `slides/`, which Docker Compose persists through bind mounts (`./slides`, `./themes`, `./assets`, `./.slidoo/*`) across container recreations.
 
 ## Build and run with Docker Compose
 
@@ -14,7 +14,7 @@ Slidoo runs as one Node process (`server/src/index.mjs`). It builds the deck sit
    ```
 
 4. Check `http://127.0.0.1:8080/healthz` locally. The first start builds the site, so allow up to a minute. Route the `/slidoo/` prefix to this origin while preserving the prefix; the server accepts requests with or without it. Confirm deep links and asset URLs through the public reverse proxy before announcing availability.
-5. To update, pull/release the intended source and run `docker compose up -d --build`. To stop without deleting decks, use `docker compose down` (do not pass `-v`, which removes the `slidoo_slides` volume).
+5. To update, pull/release the intended source and run `docker compose up -d --build`. To stop without deleting decks, use `docker compose down` (the decks live in the host folders `./slides` and `./.slidoo`, so back them up before risky changes).
 
 `OPEN_SLIDE_BASE` is a build argument passed to `open-slide.config.ts` and must match the externally served prefix. It is not a runtime-only setting: changing it requires rebuilding the image. Use `/slidoo/` when the reverse proxy preserves the prefix (the default); use `/` if the proxy strips the prefix before forwarding.
 
@@ -85,3 +85,5 @@ Until the credentials are filled in, `GET /api/auth/me` reports
 - Set `SLIDOO_AI=on` and `ANTHROPIC_API_KEY` in `.env` to draft with Claude; without them the upload page uses the rule-based outline.
 - Check that requests under `/slidoo/` use the prefix in emitted asset URLs and browser navigation.
 - Do not mount the repository over `/app` in production: the image's `node_modules` and build would be hidden.
+- The outline text editor is at `/sunting-teks?deck=<id>`; the live/chat editor stays at `/edit`.
+- `SLIDOO_RETENTION_DAYS` defaults to 30 in production. Set it to `0` first if existing decks must not be removed automatically.
