@@ -229,7 +229,7 @@ test('deck: figure and side-picture slides import their assets', async () => {
     });
     assert.ok(code.includes("import image1 from './assets/image-1.png';"));
     assert.ok(code.includes("import image2 from './assets/image-2.jpg';"));
-    assert.ok(code.includes('<Figure src={image1} alt="Grafik" height={520} />'));
+    assert.ok(code.includes('<Figure src={image1} alt="Grafik. Keterangan." height={520} />'));
     assert.ok(code.includes('<Caption>Keterangan.</Caption>'));
     assert.ok(code.includes('<Figure src={image2} alt="Samping" height={540} width={640} />'));
   }
